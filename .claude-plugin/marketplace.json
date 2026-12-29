@@ -1,0 +1,11 @@
+{
+  "name": "claude-worktree-view",
+  "owner": { "name": "NanQiaoMi" },
+  "plugins": [
+    {
+      "name": "worktree-view",
+      "source": "./",
+      "description": "在对话旁实时显示 git 工作树的状态（只读）"
+    }
+  ]
+}

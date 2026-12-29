@@ -1,0 +1,1684 @@
+import { atom, read, update } from 'claude-code'
+import type { ElementTable, RenderElement, EngineInterface, Register, RenderSurface } from 'claude-code'
+
+import type {
+  Activity, Change, Commit, CommitFile, Graph, OpenCommit, Overview, Snapshot, Touch, Tree, View,
+} from '../types'
+import {
+  addActivity, baseName, collect, compareSnapshots, labelOf, listTrees, normalize, samePath, treeOf,
+} from './git'
+import type { Cache } from './git'
+import {
+  belowCells, GRAPH_PX, graphWidth, lanesOf, layout, NODE_Y, PAGE, ROW_PX, readFiles, readLog, readManyFiles,
+  readSignature, rowCells, rowSvg, tintOf,
+} from './graph'
+import type { Cell, GraphRow } from './graph'
+import { arrange, LIMB_NODE, LIMB_PX, limbCells, limbSvg, limbWidth } from './limbs'
+import type { Limb } from './limbs'
+import { CELL, fitRows, HEAD_ROWS, miniGraph, miniTrees, treePad } from './mini'
+import type { FloatProps, FloatRow } from './float'
+import { FILE_ROWS } from './live'
+import type { LiveFile, LiveProps } from './live'
+import {
+  OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
+} from './overview'
+import { LEGEND, METER, meterSvg } from './trim'
+import { CODES, dateOf, REEL_ROWS, reelHeight, reelSvg } from './reel'
+
+const PANE = { id: 'worktree-panel', title: '工作树', columns: 56 } as const
+/** 旧版自动打开的整栏面板，升级后要收掉 */
+const OLD_PANES = ['worktrees', 'worktree-float']
+const FLOAT_COLUMNS = 46
+const FLOAT_ROWS = 15
+/** 小窗当前放得下几条 */
+let floatVisible = 5
+/** 终端里提交图最多显示几条：滚轮由插件处理，直接推动列表 */
+const MAX_PANEL_ROWS = 14
+/** 图形界面里提交图是一块固定窗口：显示几条、每条多高（格），和工作树区差不多大 */
+const WINDOW_ROWS = 7
+const WINDOW_STEP = 2.4
+/** 详情里最多列几个文件，避免把面板撑长 */
+const WINDOW_FILES = 5
+const EVERY_MS = 1500
+const ACTIVE_MS = 45_000
+const SHOWN_ACTIVITY = 5
+/** 终端里枝干延续线的行数；多出的部分被行高裁掉 */
+const RAIL_ROWS = 40
+const SHOWN_CHANGES = 12
+const WRITERS = new Set(['Edit', 'Write', 'NotebookEdit'])
+const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
+
+const view = atom({ plugin: 'worktree-view', key: 'view' } as const,
+  { status: 'loading' } as View, { shape: 'view-3' })
+const expanded = atom({ plugin: 'worktree-view', key: 'expanded' } as const,
+  null as string | null, { shape: 'expanded-1' })
+const repos = atom({ plugin: 'worktree-view', key: 'repos' } as const,
+  [] as string[], { shape: 'repos-1' })
+const known = atom({ plugin: 'worktree-view', key: 'known' } as const,
+  [] as string[], { shape: 'known-1' })
+const selected = atom({ plugin: 'worktree-view', key: 'selected' } as const,
+  null as string | null, { shape: 'selected-1' })
+const adding = atom({ plugin: 'worktree-view', key: 'adding' } as const,
+  false as boolean, { shape: 'adding-1' })
+const touches = atom({ plugin: 'worktree-view', key: 'touches' } as const,
+  {} as Record<string, Touch>, { shape: 'touches-1' })
+const activity = atom({ plugin: 'worktree-view', key: 'activity' } as const,
+  [] as Activity[], { shape: 'activity-1' })
+const tab = atom({ plugin: 'worktree-view', key: 'tab' } as const,
+  'trees' as 'trees' | 'graph', { shape: 'tab-1' })
+const graph = atom({ plugin: 'worktree-view', key: 'graph' } as const,
+  null as Graph | null, { shape: 'graph-1' })
+const openCommit = atom({ plugin: 'worktree-view', key: 'openCommit' } as const,
+  null as OpenCommit | null, { shape: 'openCommit-1' })
+const overview = atom({ plugin: 'worktree-view', key: 'overview' } as const,
+  null as Overview | null, { shape: 'overview-1' })
+const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
+  { trees: 0, graph: 0 }, { shape: 'offsets-1' })
+const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false)
+const floating = atom({ plugin: 'worktree-view', key: 'floating' } as const, true)
+
+const FILE_COLOR: Record<string, 'success' | 'error' | 'warning'> = { A: 'success', D: 'error' }
+
+const ACTIVITY_LOOK = {
+  edit: { word: '修改', color: 'warning' },
+  commit: { word: '提交', color: 'success' },
+  move: { word: '移动', color: 'inactive' },
+  switch: { word: '切换', color: 'claude' },
+  added: { word: '新建', color: 'success' },
+  removed: { word: '移除', color: 'error' },
+} as const
+
+const CHANGE_COLOR = {
+  staged: 'success', edited: 'warning', untracked: 'inactive', conflict: 'error',
+} as const
+
+export function ago(from: number, now: number): string {
+  if (from === 0) return ''
+  const minutes = Math.max(0, Math.floor((now - from) / 60_000))
+  if (minutes < 1) return '刚刚'
+  if (minutes < 60) return `${minutes} 分钟前`
+  if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时前`
+  if (minutes < 43_200) return `${Math.floor(minutes / 1440)} 天前`
+  return `${Math.floor(minutes / 43_200)} 个月前`
+}
+
+export type Live = { label: string; file: string; at: number }
+
+/** 工作树是否正在被修改：Claude 正在写文件，或最近 45 秒内有文件变动。 */
+export function liveOf(tree: Tree, touch: Touch | undefined, now: number): Live | null {
+  // 十分钟上限：会话中途重载时不会永远停在「正在编辑」。
+  if (touch?.isRunning && now - touch.at < 600_000) return { label: 'Claude 正在编辑', file: touch.file, at: touch.at }
+  const isTouch = touch !== undefined && touch.at >= tree.editedAt - 3000
+  const at = Math.max(tree.editedAt, isTouch ? touch.at : 0)
+  if (at === 0 || now - at > ACTIVE_MS || tree.total === 0) return null
+  return isTouch
+    ? { label: 'Claude 刚改过', file: touch.file, at }
+    : { label: '正在修改', file: tree.editedFile, at }
+}
+
+/** 左侧节点的颜色：最需要留意的状态优先。 */
+export function toneOf(tree: Tree) {
+  if (tree.isMissing || tree.problem !== null || tree.counts.conflict > 0) return 'error'
+  if (tree.isCurrent) return 'claude'
+  if (tree.branch === null || tree.total > 0) return 'warning'
+  return 'success'
+}
+
+function syncText(tree: Tree): string {
+  if (tree.branch === null) return '游离状态：新提交不属于任何分支'
+  if (tree.upstream === null) return '还没有推送到远程'
+  if (tree.toPush === null || tree.toPull === null) return `${tree.upstream} 已不存在`
+  if (tree.toPush === 0 && tree.toPull === 0) return `已与 ${tree.upstream} 同步`
+  const parts = [
+    tree.toPush > 0 ? `${tree.toPush} 个提交待推送` : '',
+    tree.toPull > 0 ? `${tree.toPull} 个提交待拉取` : '',
+  ]
+  return `${tree.upstream}：${parts.filter(Boolean).join('，')}`
+}
+
+const cache: Cache = new Map()
+let isRunning = false
+let isStale = false
+let hotUntil = 0
+/** 各工作树这一轮连续修改累计增删了几行；停下 45 秒后重新计 */
+const bursts = new Map<string, { added: number; removed: number; at: number }>()
+let ticks = 0
+/** 终端用侧栏；其他界面用悬浮小窗，不自动占一栏 */
+let isTerminalSession = false
+/** 拖动时位置来得很快：只处理最新的一个 */
+let nextMove: number | null = null
+let isMoving = false
+/** 面板当前高度放得下几条，绘制时更新 */
+let panelRows = MAX_PANEL_ROWS
+/** 桌面端实际收到了哪些操作，只存次数和尺寸，用来判断滚轮是否可用 */
+const probe: Record<string, { times: number; last: Record<string, number> }> = {}
+/** 小窗此刻显示几条，滚动时用来算边界 */
+let graphSignature = ''
+let overviewKey = ''
+let isGraphRunning = false
+let wantedCommits = PAGE
+
+async function modifiedAt($: EngineInterface, path: string, isDirectory: boolean) {
+  try {
+    if (!isDirectory) return (await $.fs.stat(path)).mtimeMs
+    const entries = await $.fs.list(path)
+    return Math.max(0, ...entries.map(one => one.mtimeMs))
+  } catch {
+    // 文件可能在两次读取之间被删掉，按没有时间处理。
+    return 0
+  }
+}
+
+/** 有工作树在改时时间走得细一些，好让「正在修改」按时熄灭；平时一分钟一格。 */
+function roundedNow(trees: readonly Tree[], marks: Record<string, Touch>, now: number) {
+  const isHot = trees.some(one => liveOf(one, marks[one.path], now - 15_000) !== null)
+  if (isHot) hotUntil = now + 60_000
+  const step = isHot ? 5000 : 60_000
+  return Math.floor(now / step) * step
+}
+
+/** 同一个提交上，两次读取之间的行数差就是刚刚改的。 */
+export function countBurst(before: Snapshot, after: Snapshot, now: number) {
+  if (before.root !== after.root) return bursts
+  for (const tree of after.trees) {
+    const was = before.trees.find(one => one.path === tree.path)
+    const old = bursts.get(tree.path)
+    if (old !== undefined && (now - old.at > ACTIVE_MS || was?.head !== tree.head)) bursts.delete(tree.path)
+    if (was === undefined || was.head !== tree.head || tree.editedAt <= was.editedAt) continue
+    const sum = bursts.get(tree.path) ?? { added: 0, removed: 0, at: now }
+    bursts.set(tree.path, {
+      added: Math.max(0, sum.added + tree.added - was.added),
+      removed: Math.max(0, sum.removed + tree.removed - was.removed), at: now,
+    })
+  }
+  return bursts
+}
+
+async function refreshOnce($: EngineInterface) {
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 20_000 })
+  const [cwd, now, picked, saved, others, shown, marks] = await Promise.all([
+    $.session.cwd(), $.clock.now(), read($, selected), read($, repos), read($, known),
+    read($, view), read($, touches),
+  ])
+
+  let repo = picked ?? cwd
+  let found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, repo, cwd)
+  // 会话不在仓库里时，先退到添加过的仓库，再退到用过的仓库里工作树最多的一个。
+  if (picked === null && 'error' in found) {
+    const fallback = saved[0] ?? others[0]
+    if (fallback === undefined) {
+      if (shown.status !== 'empty') await update($, view, (): View => ({ status: 'empty' }))
+      return
+    }
+    repo = fallback
+    found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, repo, cwd)
+  }
+  // 刷新途中换了仓库：丢弃这次结果，紧接着的一轮会读新的。
+  if ((await read($, selected)) !== picked) return
+
+  const next: View = 'error' in found
+    ? { status: 'error', repo, message: found.error }
+    : { status: 'ready', snapshot: found.snapshot, at: roundedNow(found.snapshot.trees, marks, now) }
+  if (shown.status === 'ready' && next.status === 'ready') {
+    const fresh = compareSnapshots(shown.snapshot, next.snapshot, now)
+    countBurst(shown.snapshot, next.snapshot, now)
+    if (fresh.length > 0) await update($, activity, list => addActivity(list, fresh))
+  }
+  // 内容没变就不写，避免面板无谓重绘。
+  if (JSON.stringify(next) !== JSON.stringify(shown)) await update($, view, () => next)
+}
+
+async function refresh($: EngineInterface) {
+  if (isRunning) {
+    isStale = true
+    return
+  }
+  isRunning = true
+  try {
+    do {
+      isStale = false
+      await refreshOnce($)
+      await loadGraph($)
+      await loadOverview($)
+    } while (isStale)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    // 插件重载或卸载的瞬间状态已不可写，此时没有可显示的地方，忽略即可。
+    await update($, view, (): View => ({ status: 'error', repo: '', message }))
+      .catch(() => undefined)
+  } finally {
+    isRunning = false
+  }
+}
+
+/** 提交图只在打开那一页时才读；引用没变、也不要求更多时直接返回。 */
+/** 每条提交改了哪些文件；提交不会变，读过就一直可用。null 表示没读到。 */
+const filesOf = new Map<string, CommitFile[] | null>()
+
+async function loadFiles($: EngineInterface, root: string, commits: readonly Commit[], from: number) {
+  const missing = commits.slice(from, from + REEL_ROWS).map(one => one.hash).filter(one => !filesOf.has(one))
+  if (missing.length === 0) return
+  if (filesOf.size > 4000) filesOf.clear()
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 30_000 })
+  const found = await readManyFiles(run, root, missing).catch(() => new Map<string, CommitFile[]>())
+  for (const hash of missing) filesOf.set(hash, found.get(hash) ?? null)
+}
+
+async function loadGraph($: EngineInterface, atLeast = PAGE, at?: number) {
+  if (isGraphRunning || (await read($, tab)) !== 'graph') return
+  const [shown, had] = await Promise.all([read($, view), read($, graph)])
+  if (shown.status !== 'ready') return
+  isGraphRunning = true
+  try {
+    const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 30_000 })
+    const { root, trees } = shown.snapshot
+    const heads = trees.filter(one => /[1-9a-f]/.test(one.head)).map(one => one.head)
+    const isSame = had?.root === root
+    // 滚轮方式要一次读够一整段，否则图会边滚边变。
+    const isReel = !isTerminalSession && !(await read($, picking))
+    const from = at ?? (await read($, offsets)).graph
+    const least = isReel ? Math.max(atLeast, from + REEL_ROWS + 1) : atLeast
+    if (!isSame) wantedCommits = least
+    // 重载后模块变量会清零，以已经显示的数量为准，避免列表突然变短。
+    else wantedCommits = Math.max(wantedCommits, had.commits.length, least)
+    const signature = await readSignature(run, root, heads)
+    const needsMore = isSame && had.commits.length < wantedCommits && !had.isEnd
+    if (isSame && had.problem === null && signature === graphSignature && !needsMore) return
+
+    if (!isSame || needsMore) {
+      await update($, graph, (old): Graph => ({
+        root, commits: isSame ? (old?.commits ?? []) : [], isEnd: false,
+        isLoading: true, problem: null,
+      }))
+    }
+    const found = await readLog(run, root, heads, wantedCommits)
+    // 先读好文件再换图：图每变一次，滚动位置就会回到开头。
+    if (isReel && !('error' in found)) await loadFiles($, root, found.commits, from)
+    graphSignature = 'error' in found ? '' : signature
+    await update($, graph, (old): Graph => 'error' in found
+      ? { root, commits: isSame ? (old?.commits ?? []) : [], isEnd: true, isLoading: false, problem: found.error }
+      : { root, commits: found.commits, isEnd: found.isEnd, isLoading: false, problem: null })
+  } finally {
+    isGraphRunning = false
+  }
+}
+
+async function loadMore($: EngineInterface) {
+  const had = await read($, graph)
+  if (had === null || had.isEnd || had.isLoading) return
+  wantedCommits = had.commits.length + PAGE
+  await loadGraph($)
+}
+
+/** 缩略图只在面板打开时读，且只在某个工作树或主分支有新提交时重读。 */
+async function loadOverview($: EngineInterface) {
+  const shown = await read($, view)
+  if (shown.status !== 'ready') return
+  const { root, trees, baseHead } = shown.snapshot
+  const heads = trees.filter(one => /[1-9a-f]/.test(one.head)).map(one => one.head)
+  const key = [root, baseHead, ...heads].join()
+  if (key === overviewKey) return
+  if (!(await read($, floating)) && !(await $.ui.panes()).some(one => one.id === PANE.id)) return
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 30_000 })
+  const found = await readOverview(run, root, heads)
+  if (found === null) return
+  overviewKey = key
+  await update($, overview, () => found)
+}
+
+/** 从缩略图移动：指针所在的提交落在窗口中间。 */
+async function jumpTo(
+  $: EngineInterface, share: number, width: number, rows: number,
+) {
+  const map = await read($, overview)
+  if (map === null || map.count === 0) return
+  await update($, tab, () => 'graph' as const)
+  await moveGraph($, rowAt(share, map.count, width) - Math.floor(rows / 2), rows)
+}
+
+/** 把提交图移到第几条。先动位置，画面立刻跟手；缺的历史随后补上。 */
+async function moveGraph($: EngineInterface, target: number, rows: number) {
+  const isReel = !isTerminalSession && !(await read($, picking))
+  const reach = isReel ? REEL_ROWS + 1 : rows * 2
+  nextMove = target
+  if (isMoving) return
+  isMoving = true
+  try {
+    while (nextMove !== null) {
+      const wanted: number = nextMove
+      nextMove = null
+      const [map, had] = await Promise.all([read($, overview), read($, graph)])
+      const loaded = had?.commits.length ?? 0
+      const total = had?.isEnd ? loaded : Math.max(loaded, map?.count ?? 0)
+      const row = Math.max(0, Math.min(total - rows, wanted))
+      const settle = async () => {
+        const ready = await read($, graph)
+        if (isReel && ready !== null) await loadFiles($, ready.root, ready.commits, row)
+        await update($, offsets, was => ({ ...was, graph: row }))
+      }
+      // 列表方式先动位置才跟手；整张图的方式等内容齐了再换。
+      if (!isReel) await settle()
+      const need = row + reach
+      if (had !== null && (had.isEnd || loaded >= need)) {
+        if (isReel) await settle()
+        continue
+      }
+      const limit = Math.ceil(need / PAGE) * PAGE
+      // 后台刷新正在读历史时本次加载会被跳过，等它结束再继续。
+      for (let tries = 0; isGraphRunning && tries < 50; tries += 1) await $.clock.sleep(100)
+      wantedCommits = Math.max(limit, loaded)
+      await loadGraph($, limit, row)
+      if (isReel) await settle()
+    }
+  } finally {
+    isMoving = false
+  }
+}
+
+/** 滚轮直接推动列表，标题和缩略图留在原处。 */
+async function rollPanel($: EngineInterface, by: number) {
+  const from = nextMove ?? (await read($, offsets)).graph
+  // 一条提交占两行。
+  await moveGraph($, from + Math.sign(by) * Math.max(1, Math.round(Math.abs(by) / 2)), panelRows)
+}
+
+async function note($: EngineInterface, kind: string, last: Record<string, number>) {
+  const times = (probe[kind]?.times ?? 0) + 1
+  probe[kind] = { times, last }
+  if (times === 1 || times % 20 === 0) await $.store.set('probe', { ...probe })
+}
+
+/** 小窗滚到某一行；提交图接近底部时接着加载。 */
+async function scrollTo($: EngineInterface, next: (from: number) => number) {
+  const [page, shown, had] = await Promise.all([read($, tab), read($, view), read($, graph)])
+  if (shown.status !== 'ready') return
+  const count = page === 'graph' ? (had?.commits.length ?? 0)
+    : arrange(shown.snapshot.trees, shown.snapshot.base).length
+  await update($, offsets, was => ({
+    ...was, [page]: Math.max(0, Math.min(count - floatVisible, Math.round(next(was[page])))),
+  }))
+  if (page === 'graph' && (await read($, offsets)).graph + floatVisible * 3 >= count) await loadMore($)
+}
+
+/** 滚轮方式要一次读够一整段，点选方式只读一页。 */
+async function setPicking($: EngineInterface, next: boolean) {
+  await update($, picking, () => next)
+  await moveGraph($, (await read($, offsets)).graph, panelRows)
+}
+
+async function showTab($: EngineInterface, next: 'trees' | 'graph') {
+  await update($, tab, () => next)
+  await loadGraph($)
+}
+
+async function toggleCommit($: EngineInterface, root: string, hash: string) {
+  if ((await read($, openCommit))?.hash === hash) {
+    await update($, openCommit, () => null)
+    return
+  }
+  await update($, openCommit, (): OpenCommit => ({ hash, files: null, problem: null }))
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 20_000 })
+  const done: OpenCommit = await readFiles(run, root, hash).then(
+    files => ({ hash, files, problem: null }),
+    (error: unknown) => ({
+      hash, files: [], problem: error instanceof Error ? error.message : String(error),
+    }),
+  )
+  // 读取期间可能已经点开了别的提交。
+  await update($, openCommit, now => now?.hash === hash ? done : now)
+}
+
+/** 从 Claude Code 的项目记录里只取路径，找出有多个工作树的仓库。 */
+async function discover($: EngineInterface) {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const text = await $.fs.read(`${normalize(home)}/.claude.json`)
+  const projects: unknown = JSON.parse(text).projects
+  if (typeof projects !== 'object' || projects === null) return
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 20_000 })
+  const listed = await Promise.all(
+    Object.keys(projects).slice(0, 60).map(path => listTrees(run, path).catch(() => [])),
+  )
+  const sizes = new Map<string, number>()
+  for (const trees of listed) {
+    if (trees[0] !== undefined && trees.length > 1) sizes.set(trees[0].path, trees.length)
+  }
+  const roots = [...sizes].sort((a, b) => b[1] - a[1]).map(([root]) => root)
+  await update($, known, () => roots)
+}
+
+/** 只影响显示：失败时忽略，绝不妨碍 Claude 正在执行的编辑。 */
+async function mark($: EngineInterface, file: string, isRunning: boolean) {
+  try {
+    await markOnce($, file, isRunning)
+  } catch {
+    return
+  }
+}
+
+async function markOnce($: EngineInterface, file: string, isRunning: boolean) {
+  const shown = await read($, view)
+  if (shown.status !== 'ready') return
+  const tree = treeOf(shown.snapshot.trees, file)
+  if (tree === undefined) return
+  const at = await $.clock.now()
+  const relative = normalize(file).slice(normalize(tree.path).length + 1)
+  await update($, touches, all => ({ ...all, [tree.path]: { file: relative, at, isRunning } }))
+}
+
+async function open($: EngineInterface) {
+  await $.ui.open(PANE)
+  void refresh($)
+}
+
+/** 终端打开侧栏，其他界面显示小窗。 */
+async function show($: EngineInterface) {
+  if (isTerminalSession) return open($)
+  await update($, floating, () => true)
+  void refresh($)
+}
+
+async function select($: EngineInterface, repo: string | null) {
+  await update($, selected, () => repo)
+  await update($, expanded, () => null)
+  await update($, openCommit, () => null)
+  await update($, offsets, () => ({ trees: 0, graph: 0 }))
+  await update($, view, (): View => ({ status: 'loading' }))
+  await refresh($)
+}
+
+async function addRepo($: EngineInterface, typed: string): Promise<string | null> {
+  const path = normalize(typed)
+  if (path === '') return '请输入仓库路径'
+  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 20_000 })
+  const found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, path, await $.session.cwd())
+  if ('error' in found) return `无法添加：${found.error}`
+  const { root } = found.snapshot
+  const saved = await update($, repos, list =>
+    list.some(one => samePath(one, root)) ? list : [...list, root])
+  await $.store.set('repos', saved ?? (await read($, repos)))
+  await update($, adding, () => false)
+  await select($, root)
+  return null
+}
+
+async function removeRepo($: EngineInterface, root: string) {
+  await update($, repos, list => list.filter(one => !samePath(one, root)))
+  await $.store.set('repos', await read($, repos))
+  await select($, null)
+}
+
+/** 相邻的同色字符和空格并成一段，行多时才不会超出一次能画的节点数。 */
+function joinCells(list: readonly Cell[]): Cell[] {
+  const runs: Cell[] = []
+  for (const one of list) {
+    const last = runs.at(-1)
+    if (last !== undefined && (one.text === ' ' || one.tint === last.tint)) last.text += one.text
+    else runs.push({ ...one })
+  }
+  return runs
+}
+
+/** 标签最多占一行的一部分，放不下的收成「+n」，给提交说明留出位置。 */
+export function fitLabels<T extends { text: string }>(labels: readonly T[], room: number): T[] {
+  const fitted: T[] = []
+  let left = Math.max(12, room)
+  for (const one of labels.slice(0, 2)) {
+    // 全角字符占两格；另留三格给「◆ 」和间隔。
+    const isWide = (char: string) => (char.codePointAt(0) ?? 0) > 0x2e7f
+    const size = [...one.text].reduce((sum, char) => sum + (isWide(char) ? 2 : 1), 3)
+    if (size <= left) {
+      fitted.push(one)
+      left -= size
+      continue
+    }
+    if (fitted.length === 0) {
+      let text = ''
+      let used = 4
+      for (const char of one.text) {
+        used += isWide(char) ? 2 : 1
+        if (used > left) break
+        text += char
+      }
+      fitted.push({ ...one, text: `${text}…` })
+    }
+    break
+  }
+  return fitted
+}
+
+/** VS Code 和手机端没有动画元素，画静态的同款图形。 */
+function pulse(
+  table: ElementTable, surface: RenderSurface, key: string, size: 'body' | 'caption',
+) {
+  if (surface === 'terminal' || surface === 'desktop') {
+    const { Client } = table as ElementTable<'desktop'>
+    return <Client key={key} module="./pulse.tsx" props={{ size }} width={2} />
+  }
+  const { Text } = table
+  return <Text color="claude" size={size}>✻</Text>
+}
+
+function liveLine(
+  table: ElementTable, surface: RenderSurface, key: string, live: Live, now: number,
+  /** 给出工作树时，附上这一轮的行数和其他改过的文件 */
+  tree?: Tree, most = 0, isBrief = false,
+) {
+  const age = Math.max(0, Math.floor((now - live.at) / 1000))
+  const file = live.file.length > 44 ? `…${live.file.slice(-43)}` : live.file
+  if (surface === 'terminal' || surface === 'desktop') {
+    const { Client } = table as ElementTable<'desktop'>
+    const burst = tree === undefined ? undefined : bursts.get(tree.path)
+    const files = tree === undefined ? [] : tree.changes
+      .filter(one => one.path !== live.file && one.at > 0 && now - one.at < ACTIVE_MS).slice(0, most)
+      .map((one): LiveFile => ({
+        word: CODES[one.code] ?? one.code, path: one.path, age: Math.max(0, Math.floor((now - one.at) / 1000)),
+      }))
+    const props: LiveProps = {
+      label: live.label, age, isBrief, scope: most > 0 ? '本轮' : '',
+      // 桌面端只会切掉末尾，写全路径会把文件名切没；完整路径在详情里看。
+      file: surface === 'desktop' ? baseName(live.file) : file, added: burst?.added ?? 0, removed: burst?.removed ?? 0, files,
+    }
+    return (
+      <Client key={key} module="./live.tsx" props={props} width="100%"
+        height={files.length > 0 ? (files.length + 1) * FILE_ROWS : undefined} />
+    )
+  }
+  const { Text } = table
+  return <Text size="caption" color="claude" wrap="truncate-end">{live.label} {file}</Text>
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'worktrees',
+      description: '打开工作树面板；加「提交图」直接看历史，加仓库路径可切换到该仓库',
+    })
+    const saved = await $.store.get('repos')
+    if (Array.isArray(saved)) {
+      const paths = saved.filter((one): one is string => typeof one === 'string')
+      await update($, repos, () => paths)
+    }
+    $.clock.every(EVERY_MS, () => {
+      ticks += 1
+      // 没人在改时隔一次查一次，少占资源。
+      if (ticks % 2 === 0 || Date.now() < hotUntil) void refresh($)
+    })
+    isTerminalSession = e.surface === 'terminal'
+    for (const id of OLD_PANES) void $.ui.close({ id }).catch(() => undefined)
+    void show($).catch(() => undefined)
+    // 项目记录读不到时只是少了候选仓库，面板照常可用。
+    void discover($).then(() => refresh($), () => undefined)
+    return next(e)
+  })
+
+  on('command.run', { command: 'worktrees' }, async ($, e) => {
+    await show($)
+    const typed = e.args.trim()
+    if (typed === '提交图' || typed === 'graph') {
+      await refresh($)
+      await showTab($, 'graph')
+      return { text: '提交图已打开。' }
+    }
+    const problem = typed === '' ? null : await addRepo($, typed)
+    return { text: problem ?? '工作树面板已打开。' }
+  })
+
+  on('tool.call', async ($, e, next) => {
+    const input = e as { file_path?: unknown; notebook_path?: unknown }
+    const target = WRITERS.has(String(e.tool)) ? (input.file_path ?? input.notebook_path) : null
+    if (typeof target === 'string') await mark($, target, true)
+    let ran
+    try {
+      ran = await next(e)
+    } finally {
+      if (typeof target === 'string') await mark($, target, false)
+    }
+    if (!READ_ONLY.has(String(e.tool))) void refresh($)
+    return ran
+  })
+
+  on('ui.message', { element: 'scrub' }, async ($, e, next) => {
+    const { share, width } = (e.data ?? {}) as { share?: unknown; width?: unknown }
+    if (typeof share === 'number' && typeof width === 'number') {
+      void note($, 'map', { share, width }).catch(() => undefined)
+      void jumpTo($, share, width, panelRows).catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('ui.message', { element: 'roll' }, async ($, e, next) => {
+    const { act, offset, row } = (e.data ?? {}) as { act?: unknown; offset?: unknown; row?: unknown }
+    const run = async () => {
+      if (act === 'move' && typeof offset === 'number') {
+        await moveGraph($, offset, panelRows)
+        await note($, 'list', { offset })
+      }
+      if (act === 'pick' && typeof row === 'number') {
+        const had = await read($, graph)
+        const hash = had?.commits[row]?.hash
+        if (had !== null && hash !== undefined) await toggleCommit($, had.root, hash)
+      }
+    }
+    void run().catch(() => undefined)
+    return next(e)
+  })
+
+  on('ui.message', { element: 'float' }, async ($, e, next) => {
+    const { act, offset } = (e.data ?? {}) as { act?: unknown; offset?: unknown }
+    const run = async () => {
+      if (act === 'trees' || act === 'graph') await showTab($, act)
+      if (act === 'hide') await update($, floating, () => false)
+      if (act === 'expand') await open($)
+      if (act === 'scroll' && typeof offset === 'number') await scrollTo($, () => offset)
+      if (act === 'jump' && typeof offset === 'number') {
+        if ((await read($, tab)) === 'graph') await moveGraph($, offset, floatVisible)
+        else await scrollTo($, () => offset)
+      }
+    }
+    void run().catch(() => undefined)
+    return next(e)
+  })
+
+  // 悬浮卡片只收文字、色块和交互模块，曲线由 mini.ts 描成细色块。
+  on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
+    if (e.surface !== 'desktop' || !(await read($, floating))) return next(e)
+    const { Box, Client } = $.ui.resolve(e)
+    const width = Math.min(FLOAT_COLUMNS, e.props.floatColumns - 2)
+    const height = Math.min(FLOAT_ROWS, Math.floor(e.props.floatRows))
+    if (width < 28 || height < 8) return next(e)
+    const [now, marks, clock, page, had, map, at] = await Promise.all([
+      read($, view), read($, touches), $.clock.now(), read($, tab), read($, graph),
+      read($, overview), read($, offsets),
+    ])
+    const isGraph = page === 'graph'
+    const px = (width - 4) * CELL.x
+    const trees = now.status === 'ready' ? now.snapshot.trees : []
+    const { visible, rowPx } = fitRows(isGraph ? 'graph' : 'trees', height - 2)
+    floatVisible = visible
+
+    const limbs = now.status === 'ready' && trees.length > 0 ? arrange(trees, now.snapshot.base) : []
+    const commits = now.status === 'ready' && had?.root === now.snapshot.root ? had.commits : []
+    const count = isGraph ? commits.length : limbs.length
+    const from = Math.max(0, Math.min(at[page], count - visible))
+    const total = !isGraph || had?.isEnd || map === null || now.status !== 'ready' || map.root !== now.snapshot.root
+      ? count : Math.max(map.count, count)
+    const brief = (when: number) => ago(when, clock).replace(/ |前$/g, '').replace('分钟', '分')
+
+    const treePage = () => {
+      const shown = limbs.slice(from, from + visible)
+      const looks = shown.map(limb => {
+        const live = limb.tree === null ? null : liveOf(limb.tree, marks[limb.tree.path], clock)
+        const isBad = limb.tree !== null
+          && (limb.tree.isMissing || limb.tree.problem !== null || limb.tree.counts.conflict > 0)
+        return { limb, live, isLive: live !== null, isBad, isCurrent: limb.tree?.isCurrent ?? false }
+      })
+      const { blots, lefts, flows } = miniTrees(looks, px, rowPx)
+      const rows = looks.map(({ limb: { tree }, live, isBad, isCurrent }, index): FloatRow => {
+        const left = (lefts[index] ?? 0) / CELL.x
+        if (tree === null) {
+          const base = now.status === 'ready' ? now.snapshot : null
+          return {
+            key: 'trunk', left, title: base?.base ?? '', side: brief(base?.baseAt ?? 0),
+            note: base?.baseSubject || ' ', noteColor: null, isLive: false, age: 0, isStrong: false,
+          }
+        }
+        const burst = bursts.get(tree.path)
+        const { conflict, staged, edited, untracked } = tree.counts
+        const state = [
+          conflict > 0 ? `冲突 ${conflict}` : '', staged > 0 ? `暂存 ${staged}` : '',
+          edited > 0 ? `修改 ${edited}` : '', untracked > 0 ? `新增 ${untracked}` : '',
+        ].filter(Boolean).join(' ')
+        const sync = tree.ahead === null || tree.behind === null ? '' : `↓${tree.behind} ↑${tree.ahead}`
+        return {
+          key: tree.path, left, title: labelOf(tree), side: brief(tree.committedAt),
+          age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
+          note: live !== null ? [
+            // 行数放前面，文件名再长也不会把它挤掉。
+            burst !== undefined && burst.added > 0 ? `+${burst.added}` : '',
+            burst !== undefined && burst.removed > 0 ? `−${burst.removed}` : '', baseName(live.file) || live.label,
+          ].filter(Boolean).join(' ')
+            : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), sync, tree.subject]
+              .filter(Boolean).join(' · '),
+          noteColor: live !== null ? 'claude' : isBad ? 'error' : tree.total > 0 ? 'warning' : null,
+          isLive: live !== null, isStrong: isCurrent,
+        }
+      })
+      return { art: blots, flows, rows }
+    }
+    const commitPage = () => {
+      const lines = layout(commits.slice(0, from + visible + 1)).slice(from)
+      const shown = commits.slice(from, from + visible)
+      const heads = shown.map(commit => trees.some(one => one.head === commit.hash))
+      const { blots, left } = miniGraph(lines, heads.map(one => one ? 'tree' : 'none'), px, rowPx)
+      const rows = shown.map((commit, index): FloatRow => ({
+        key: commit.hash, left: left / CELL.x, title: commit.subject || '（无说明）', side: brief(commit.at),
+        note: '', noteColor: null, isLive: false, age: 0, isStrong: heads[index] ?? false,
+      }))
+      return { art: blots, flows: [], rows }
+    }
+    const drawn = isGraph ? commitPage() : treePage()
+    const props: FloatProps = {
+      ...drawn, page, cell: { ...CELL }, rowHeight: rowPx / CELL.y, head: HEAD_ROWS,
+      pad: isGraph ? (rowPx / CELL.y - 1) / 2 : treePad(rowPx),
+      hint: now.status === 'empty' ? '还没有选择仓库，点「展开」添加'
+        : now.status === 'error' ? `读取失败：${now.message}` : count === 0 ? had?.problem ?? '正在读取…' : '',
+      offset: from, count, total, visible,
+    }
+    return (
+      <Box width={0}>
+        <Box
+          position="absolute" anchor="above" bottom={0} right={0}
+          width={width} height={height} paddingX={1}
+          borderStyle="round" borderColor="promptBorder" backgroundColor="inverseText"
+        >
+          <Client key="float" module="./float.tsx" props={props} width="100%" height={height - 2} />
+        </Box>
+      </Box>
+    )
+  })
+
+  on('ui.scroll', { component: 'Pane', requestId: PANE.id }, async ($, e, next) => {
+    if (e.origin.kind !== 'person') return next(e)
+    void note($, 'wheel', {
+      by: e.by, offset: e.offset, bodyRows: e.bodyRows, contentRows: e.contentRows,
+    }).catch(() => undefined)
+    if ((await read($, tab)) !== 'graph') return next(e)
+    // 展开了文件详情时内容会高过面板：先滚完它，到头再推动列表。
+    const isAtEdge = e.by > 0 ? e.offset + e.bodyRows >= e.contentRows : e.offset <= 0
+    if (!isAtEdge) return next(e)
+    void rollPanel($, e.by).catch(() => undefined)
+    return {}
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const [now, marks, clock, page, isShown] = await Promise.all([
+      read($, view), read($, touches), $.clock.now(), read($, tab), read($, floating),
+    ])
+    // 小窗自身也能点和拖；这里再放一份，随时可用。
+    const isFloat = e.surface === 'desktop' && isShown && now.status === 'ready'
+    const controls = (
+      <Box gap="xs" flexShrink={0}>
+        {isFloat && (
+          <Button key="band-tab" plain dimColor label={page === 'graph' ? '看工作树' : '看提交图'}
+            onPress={() => showTab($, page === 'graph' ? 'trees' : 'graph')} />
+        )}
+        {isFloat && (
+          <Button key="band-up" plain dimColor label="▲"
+            onPress={() => scrollTo($, from => from - floatVisible + 1)} />
+        )}
+        {isFloat && (
+          <Button key="band-down" plain dimColor label="▼"
+            onPress={() => scrollTo($, from => from + floatVisible - 1)} />
+        )}
+        {e.surface === 'desktop' && (
+          <Button key="band-float" label={isShown ? '收起小窗' : '显示小窗'}
+            onPress={() => update($, floating, was => !was)} />
+        )}
+        <Button key="open-pane" label={e.surface === 'desktop' ? '大面板' : '查看工作树'}
+          onPress={() => open($)} />
+      </Box>
+    )
+    const trees = now.status === 'ready' ? now.snapshot.trees : []
+    const dirty = trees.filter(one => one.total > 0).length
+    const [hot, ...more] = trees
+      .map(tree => ({ tree, live: liveOf(tree, marks[tree.path], clock) }))
+      .filter((one): one is { tree: Tree; live: Live } => one.live !== null)
+      .sort((a, b) => b.live.at - a.live.at)
+    if (hot !== undefined) {
+      return (
+        <Box alignItems="center" justifyContent="space-between" gap="sm">
+          <Box alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
+            {pulse($.ui.resolve(e), e.surface, 'band-pulse', 'caption')}
+            <Box flexShrink={1} minWidth={0}>
+              <Text size="caption" weight="semibold" wrap="truncate-end">{labelOf(hot.tree)}</Text>
+            </Box>
+            {liveLine($.ui.resolve(e), e.surface, 'band-live', hot.live, clock)}
+            {more.length > 0 && (
+              <Box flexShrink={0}>
+                <Text size="caption" dimColor tabular>另有 {more.length} 个在改</Text>
+              </Box>
+            )}
+          </Box>
+          {controls}
+        </Box>
+      )
+    }
+    return (
+      <Box alignItems="center" justifyContent="space-between" gap="sm">
+        <Box alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
+          <Box gap="xs" flexShrink={0}>
+            {trees.slice(0, 12).map(one => (
+              <Text size="caption" color={toneOf(one)}>{one.isMain ? '◆' : '●'}</Text>
+            ))}
+          </Box>
+          <Text size="caption" dimColor tabular wrap="truncate-end">
+            {now.status === 'ready'
+              ? `${now.snapshot.name} · ${trees.length} 个工作树 · ${dirty === 0 ? '全部干净' : `${dirty} 个有改动`}`
+              : now.status === 'loading' ? '正在读取工作树…'
+                : now.status === 'error' ? '工作树读取失败' : '工作树：还没有选择仓库'}
+          </Text>
+        </Box>
+        {controls}
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE.id }, async ($, e) => {
+    const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
+    const { Client } = $.ui.resolve(e) as ElementTable<'desktop'>
+    const [now, openPath, saved, others, picked, isAdding, marks, events, clock,
+      openTab, history, opened, map, at, isPicking] = await Promise.all([
+      read($, view), read($, expanded), read($, repos), read($, known),
+      read($, selected), read($, adding), read($, touches), read($, activity), $.clock.now(),
+      read($, tab), read($, graph), read($, openCommit),
+      read($, overview), read($, offsets), read($, picking),
+    ])
+    const isTerminal = e.surface === 'terminal'
+    const trees = now.status === 'ready' ? now.snapshot.trees : []
+    const dirty = trees.filter(one => one.total > 0).length
+    const widest = Math.max(1, ...trees.map(one => Math.max(one.ahead ?? 0, one.behind ?? 0)))
+
+    const table = $.ui.resolve(e)
+    const cells = (list: readonly Cell[]) => (
+      <Text>{joinCells(list).map(one => <Text color={tintOf(one.tint)}>{one.text}</Text>)}</Text>
+    )
+    const lives = new Map(trees.map(one => [one.path, liveOf(one, marks[one.path], clock)]))
+    const hot = trees.filter(one => lives.get(one.path) != null).length
+
+    const drawing = e.surface === 'terminal' ? null : $.ui.resolve(e) as ElementTable<'desktop'>
+    /** 撑出固定行高，让文字中线与左侧图形的节点对齐。 */
+    const strut = (height: number) => drawing && (
+      <Box flexShrink={0}>
+        <drawing.Svg
+          source={`<svg xmlns="http://www.w3.org/2000/svg" width="1" height="${height}"/>`}
+          alt="间隔" width={1} height={height}
+        />
+      </Box>
+    )
+
+    // 终端里除列表外约占 8 行，每条 2 行。
+    panelRows = !isTerminal ? WINDOW_ROWS
+      : Math.max(5, Math.min(MAX_PANEL_ROWS, Math.floor((e.props.scroll.bodyRows - 8) / 2)))
+    const panelFrom = (total: number) => Math.max(0, Math.min(at.graph, total - panelRows))
+
+    const mapWidth = (columns: number) => Math.round(Math.max(200, Math.min(900, columns * 8.3)))
+    const thumbnail = (columns: number) => {
+      if (map === null || now.status !== 'ready' || map.root !== now.snapshot.root) return null
+      const spots = trees.map(one => ({
+        hash: one.head, isLive: lives.get(one.path) != null, isCurrent: one.isCurrent,
+      }))
+      const range = openTab !== 'graph' || history?.root !== map.root ? null
+        : { from: panelFrom(map.count), to: panelFrom(map.count) + panelRows }
+      const edgeOf = (when: number) => isTerminal ? ago(when, clock) : dateOf(when).slice(0, 10)
+      const caption = (
+        <Box justifyContent="space-between" gap="sm">
+          <Text size="caption" dimColor tabular>{edgeOf(map.oldestAt)}</Text>
+          <Text size="caption" dimColor tabular>
+            {map.isCut ? '最近 ' : ''}{map.count} 个提交
+          </Text>
+          <Text size="caption" dimColor tabular>{edgeOf(map.newestAt)}</Text>
+        </Box>
+      )
+      if (drawing === null) {
+        const { bars, marks: pins } = overviewCells(map, columns, spots)
+        return <Box flexDirection="column">{cells(bars)}{cells(pins)}{caption}</Box>
+      }
+      const width = mapWidth(columns)
+      return (
+        <Box flexDirection="column" alignSelf="flex-start">
+          <Box position="relative" overflow="hidden">
+            <drawing.Svg
+              source={overviewSvg(map, width, spots, range)}
+              alt={`全部历史的缩略图，标出 ${trees.length} 个工作树的位置`}
+              width={width} height={OVERVIEW_PX}
+            />
+            {e.surface === 'desktop' && (
+              <Box position="absolute" top={0} left={0} right={0} bottom={0} overflow="hidden">
+                {/* 桌面端按内容定高，写 100% 只会剩一行；给足行数，多出的裁掉。 */}
+                <Client key="scrub" module="./scrub.tsx" props={{ width, isLazy: false }} width="100%" height={6} />
+              </Box>
+            )}
+          </Box>
+          {caption}
+        </Box>
+      )
+    }
+
+    const summary = (
+      <Text size="caption" dimColor tabular wrap="truncate-end">
+        {hot > 0 && e.props.bodyColumns < 44 ? '' : dirty === 0 ? '全部干净' : `${dirty} 个有改动`}
+        {hot > 0 && <Text color="claude">{e.props.bodyColumns < 44 ? '' : ' · '}{hot} 个正在修改</Text>}
+      </Text>
+    )
+
+    const chips = (tree: Tree, room: number) => {
+      if (tree.isMissing) return <Text size="caption" color="error">目录已丢失</Text>
+      if (tree.problem !== null) {
+        return <Text size="caption" color="error" wrap="truncate-end">{tree.problem}</Text>
+      }
+      if (tree.total === 0) return <Text size="caption" color="success">✓ 干净</Text>
+      const { conflict, staged, edited, untracked } = tree.counts
+      const all: { text: string; color?: 'error' | 'success' | 'warning' }[] = [
+        ...(conflict > 0 ? [{ text: `冲突 ${conflict}`, color: 'error' as const }] : []),
+        ...(staged > 0 ? [{ text: `暂存 ${staged}`, color: 'success' as const }] : []),
+        ...(edited > 0 ? [{ text: `修改 ${edited}`, color: 'warning' as const }] : []),
+        ...(untracked > 0 ? [{ text: `新增 ${untracked}` }] : []),
+      ]
+      // 一个汉字占两格；增删行数只在放得下时显示，保证状态始终是一行。
+      const used = all.reduce((sum, one) => sum + one.text.length + 4, 0)
+      const size = `+${tree.added}  −${tree.removed}`.length
+      if (used + size <= room) {
+        if (tree.added > 0) all.push({ text: `+${tree.added}`, color: 'success' })
+        if (tree.removed > 0) all.push({ text: `−${tree.removed}`, color: 'error' })
+      }
+      return (
+        <Text size="caption" tabular wrap="truncate-end">
+          {all.map((one, at) => (
+            <Text color={one.color} dimColor={one.color === undefined}>
+              {at > 0 ? '  ' : ''}{one.text}
+            </Text>
+          ))}
+        </Text>
+      )
+    }
+
+    const labelsOf = (commit: Commit) => {
+      const here = trees.filter(one => one.head === commit.hash)
+      // 有工作树的分支排最前，其余按本地、标签、远程的顺序。
+      const rank = { branch: 1, tag: 2, remote: 3 } as const
+      const labels = [
+        ...here.filter(one => one.branch === null).map(one => ({
+          text: `${one.name}（游离）`, tree: one, order: 0, isQuiet: false,
+        })),
+        ...commit.refs.map(one => {
+          const owner = one.kind === 'branch' ? here.find(tree => tree.branch === one.name) : undefined
+          return {
+            text: one.kind === 'tag' ? `#${one.name}` : one.name, tree: owner,
+            order: owner === undefined ? rank[one.kind] : 0, isQuiet: one.kind === 'remote',
+          }
+        }),
+      ].sort((a, b) => a.order - b.order)
+      const mark: 'none' | 'tree' | 'current' = here.some(one => one.isCurrent) ? 'current'
+        : here.length > 0 ? 'tree' : 'none'
+      return { labels, mark }
+    }
+
+    /** 第二行：分支标签，或者没有标签时的作者。 */
+    const commitNote = (commit: Commit, tint: number, room: number) => {
+      const { labels } = labelsOf(commit)
+      const shown = fitLabels(labels, room)
+      if (shown.length === 0) {
+        return <Text size="caption" dimColor wrap="truncate-end">{commit.author}</Text>
+      }
+      return (
+        <Box gap="sm" alignItems="center">
+          {shown.map(one => (
+            <Box flexShrink={0} gap={0.5} alignItems="center">
+              {one.tree !== undefined && lives.get(one.tree.path) != null
+                && <Text size="caption" color="claude">✻</Text>}
+              <Text
+                size="caption" weight="medium" dimColor={one.isQuiet}
+                color={one.tree?.isCurrent ? 'claude' : one.isQuiet ? undefined : tintOf(tint)}
+              >
+                {one.tree !== undefined ? '◆ ' : ''}{one.text}
+              </Text>
+            </Box>
+          ))}
+          {labels.length > shown.length && (
+            <Text size="caption" dimColor>+{labels.length - shown.length}</Text>
+          )}
+        </Box>
+      )
+    }
+
+    /** 比行高的图形，由所在的行裁到正好；占位决定宽度。 */
+    const art = (source: string, width: number, height: number, alt: string) => drawing && (
+      <Box flexShrink={0} position="relative" overflow="hidden">
+        <drawing.Svg
+          source={`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${NODE_Y * 2}"/>`}
+          alt="间隔" width={width} height={NODE_Y * 2}
+        />
+        <Box position="absolute" top={0} left={0}>
+          <drawing.Svg source={source} alt={alt} width={width} height={height} />
+        </Box>
+      </Box>
+    )
+
+    const addField = (
+      <Input
+        key="add-path"
+        placeholder="粘贴仓库路径，回车添加"
+        submitLabel="添加"
+        onSubmit={async value => {
+          const problem = await addRepo($, value)
+          if (problem !== null) $.ui.toast(problem)
+        }}
+      />
+    )
+
+    /** 以中线为主分支：左侧是落后，右侧是领先，长度在各工作树间可比。 */
+    const meter = (tree: Tree) => {
+      if (tree.ahead === null || tree.behind === null) return null
+      const base = now.status === 'ready' ? now.snapshot.base : null
+      if (tree.branch !== null && tree.branch === base) return null
+      if (tree.ahead === 0 && tree.behind === 0) {
+        return <Text size="caption" dimColor>与 {base} 持平</Text>
+      }
+      const sizeOf = (count: number) =>
+        count === 0 ? 0 : Math.max(8, Math.round((count / widest) * 100))
+      const bar = (count: number, color: 'inactive' | 'success') => {
+        const size = sizeOf(count)
+        return (
+          <Box
+            width={5}
+            height={isTerminal ? 1 : 0.3}
+            backgroundColor="promptBorder"
+            justifyContent={color === 'inactive' ? 'flex-end' : 'flex-start'}
+          >
+            {size > 0 && <Box width={`${size}%`} height="100%" backgroundColor={color} />}
+          </Box>
+        )
+      }
+      return (
+        <Box alignItems="center" gap="xs" flexShrink={0}>
+          <Text size="caption" tabular dimColor>↓{tree.behind}</Text>
+          {drawing !== null ? (
+            <drawing.Svg source={meterSvg(sizeOf(tree.behind), sizeOf(tree.ahead))}
+              width={METER.width} height={METER.height}
+              alt={`落后 ${tree.behind} 个提交，领先 ${tree.ahead} 个提交`} />
+          ) : e.surface === 'terminal' ? (
+            <Client
+              key={`meter:${tree.path}`} module="./meter.tsx"
+              width={11} height={1}
+              props={{ behind: sizeOf(tree.behind), ahead: sizeOf(tree.ahead), isTerminal }}
+            />
+          ) : (
+            <Box alignItems="center" gap={0.2}>
+              {bar(tree.behind, 'inactive')}
+              {bar(tree.ahead, 'success')}
+            </Box>
+          )}
+          <Text size="caption" tabular dimColor={tree.ahead === 0}
+            color={tree.ahead > 0 ? 'success' : undefined}>↑{tree.ahead}</Text>
+        </Box>
+      )
+    }
+
+    const fileRow = (change: Change) => (
+      <Box gap="sm">
+        <Box width={2} flexShrink={0}>
+          <Text size="caption" mono color={CHANGE_COLOR[change.kind]}>{CODES[change.code] ?? change.code}</Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Text size="caption" mono wrap="truncate-start">{change.path}</Text>
+        </Box>
+        <Box flexShrink={0}>
+          <Text size="caption" dimColor tabular
+            color={change.at > 0 && clock - change.at < ACTIVE_MS ? 'claude' : undefined}>
+            {ago(change.at, clock)}
+          </Text>
+        </Box>
+      </Box>
+    )
+
+    const details = (tree: Tree) => (
+      <Box flexDirection="column" gap="xs" paddingTop="xs">
+        <Text size="caption" dimColor wrap="truncate-end">{syncText(tree)}</Text>
+        {tree.added + tree.removed > 0 && (
+          <Text size="caption" dimColor tabular>共增加 {tree.added} 行，删除 {tree.removed} 行</Text>
+        )}
+        {tree.parent !== null && (
+          <Text size="caption" dimColor wrap="truncate-end">
+            从 {labelOf(trees.find(one => one.path === tree.parent) ?? tree)} 的提交上继续
+          </Text>
+        )}
+        {tree.changes.length > 0 && (
+          <Box flexDirection="column">{tree.changes.slice(0, SHOWN_CHANGES).map(fileRow)}</Box>
+        )}
+        {tree.total > SHOWN_CHANGES && (
+          <Text size="caption" dimColor tabular>还有 {tree.total - SHOWN_CHANGES} 个文件</Text>
+        )}
+        <Box alignItems="center" justifyContent="space-between" gap="sm">
+          <Box flexShrink={1} minWidth={0}>
+            <Text size="caption" mono dimColor wrap="truncate-start">{tree.path}</Text>
+          </Box>
+          <Box flexShrink={0}><Button
+            key={`copy:${tree.path}`}
+            label="复制路径"
+            onPress={async press => {
+              await $.ui.copy({ text: tree.path, surface: press.surface })
+              $.ui.toast('路径已复制')
+            }}
+          /></Box>
+        </Box>
+      </Box>
+    )
+
+    /** 左侧的枝干。图形比行高长，由所在的行裁到正好，因此折行或展开时线都不会断。 */
+    const branchArt = (limb: Limb, live: Live | null) => {
+      const { tree } = limb
+      if (drawing === null) {
+        const { first, rest } = limbCells(limb, tree === null || tree.isMain ? '◆' : '●')
+        return (
+          <Box flexDirection="column" position="relative" overflow="hidden"
+            width={limb.depth * 3 + 2} flexShrink={0}>
+            {live === null ? cells(first) : (
+              <Box>
+                {limb.depth > 0 && cells(first.slice(0, limb.depth * 3))}
+                {pulse(table, e.surface, `node:${tree?.path}`, 'body')}
+              </Box>
+            )}
+            {!limb.isLast && (
+              <Box position="absolute" top={1} left={0} flexDirection="column">
+                {Array.from({ length: RAIL_ROWS }, () => cells(rest))}
+              </Box>
+            )}
+          </Box>
+        )
+      }
+      const width = limbWidth(limb.depth)
+      return (
+        <Box flexShrink={0} position="relative" overflow="hidden">
+          <drawing.Svg
+            source={`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${LIMB_NODE * 2}"/>`}
+            alt="间隔" width={width} height={LIMB_NODE * 2}
+          />
+          <Box position="absolute" top={0} left={0}>
+            <drawing.Svg
+              source={limbSvg(limb, {
+                isLive: live !== null, isCurrent: tree?.isCurrent ?? false,
+                health: tree !== null && toneOf(tree) === 'error' ? 'bad' : 'good',
+              })}
+              alt={limb.depth === 0 ? '主干' : `第 ${limb.depth} 级分支`}
+              width={width} height={LIMB_PX}
+            />
+          </Box>
+        </Box>
+      )
+    }
+
+    /** 主分支没有对应的工作树时，也画出主干的起点。 */
+    const trunkRow = (limb: Limb) => {
+      if (now.status !== 'ready') return null
+      const { base, baseAt, baseSubject } = now.snapshot
+      return (
+        <Box key="trunk" gap="sm" alignItems="stretch" overflow="hidden">
+          {branchArt(limb, null)}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}
+            paddingBottom={isTerminal ? 1 : 'md'}>
+            <Box alignItems="center" gap="sm">
+              <Text weight="semibold" wrap="truncate-end">{base}</Text>
+              <Box flexShrink={0}><Text size="caption" dimColor>主分支</Text></Box>
+              {strut(LIMB_NODE * 2)}
+            </Box>
+            <Text size="caption" dimColor wrap="truncate-end">
+              {[ago(baseAt, clock), baseSubject].filter(Boolean).join(' · ')}
+            </Text>
+          </Box>
+        </Box>
+      )
+    }
+
+    const row = (limb: Limb) => {
+      const { tree, isLast } = limb
+      if (tree === null) return trunkRow(limb)
+      const isExpanded = openPath === tree.path
+      const live = lives.get(tree.path) ?? null
+      // 地方窄时先保住分支名，再放标签。
+      const isTight = e.props.bodyColumns - limb.depth * 3 < 44
+      const tags = isTight ? '' : [
+        tree.isMain ? '主目录' : '',
+        tree.isLocked ? '已锁定' : '',
+      ].filter(Boolean).join(' · ')
+      return (
+        <Box key={tree.path} gap="sm" alignItems="stretch" overflow="hidden">
+          {branchArt(limb, live)}
+          <Box
+            flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}
+            paddingBottom={isTerminal ? (isLast ? 0 : 1) : isLast ? 'lg' : 'md'}
+          >
+            <Box alignItems="center" justifyContent="space-between" gap="sm">
+              <Box alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
+                <Text weight="semibold" wrap="truncate-end"
+                  color={live !== null ? 'claude' : tree.branch === null ? 'warning' : undefined}>
+                  {labelOf(tree)}
+                </Text>
+                {tree.isCurrent && (
+                  <Box flexShrink={0}><Text size="caption" color="claude">{isTight ? '当前' : '当前会话'}</Text></Box>
+                )}
+                {tags !== '' && (
+                  <Box flexShrink={0}><Text size="caption" dimColor>{tags}</Text></Box>
+                )}
+                {strut(LIMB_NODE * 2)}
+              </Box>
+              <Box flexShrink={0}>
+                <Button
+                  key={`toggle:${tree.path}`}
+                  plain
+                  dimColor
+                  label={isExpanded ? '收起' : '详情'}
+                  onPress={() => update($, expanded, was => was === tree.path ? null : tree.path)}
+                />
+              </Box>
+            </Box>
+            <Box flexDirection="column" gap={isTerminal ? 0 : 0.2}>
+            {live !== null && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, isTerminal ? 0 : 3, isTight)}
+            <Text size="caption" dimColor wrap="truncate-end">
+              {[ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')}
+            </Text>
+            <Box alignItems="center" justifyContent="space-between" gap="sm">
+              <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - limb.depth * 3 - 30)}</Box>
+              {meter(tree)}
+            </Box>
+            </Box>
+            {isExpanded && details(tree)}
+          </Box>
+        </Box>
+      )
+    }
+
+    const recent = events
+      .filter(one => trees.length > 0 && (one.kind === 'removed' || lives.has(one.tree)))
+      .slice(0, SHOWN_ACTIVITY)
+    const eventRow = (one: Activity) => (
+      <Box gap="sm" alignItems="center">
+        <Box width={4} flexShrink={0}>
+          <Text size="caption" color={ACTIVITY_LOOK[one.kind].color}>
+            {ACTIVITY_LOOK[one.kind].word}
+          </Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Text size="caption" wrap="truncate-end">
+            {one.branch} <Text dimColor>{one.text}</Text>
+          </Text>
+        </Box>
+        <Box flexShrink={0}><Text size="caption" dimColor tabular>{ago(one.at, clock)}</Text></Box>
+      </Box>
+    )
+
+    /** 桌面端的提交图是固定窗口：详情放在窗口下方，不撑开列表。 */
+    const isWindow = e.surface === 'desktop'
+    const commitDetail = (commit: Commit, most: number) => {
+      const files = opened?.files ?? []
+      return (
+        <Box flexDirection="column" paddingBottom={isTerminal ? 0 : 'sm'}>
+          <Box alignItems="center" justifyContent="space-between" gap="sm">
+            <Box flexShrink={1} minWidth={0}><Text size="caption" dimColor wrap="truncate-end">
+              {commit.hash.slice(0, 10)} · {commit.author}
+              {commit.parents.length > 1 ? ' · 合并提交' : ''}
+            </Text></Box>
+            <Box flexShrink={0}><Button key={`copy:${commit.hash}`} label="复制提交号" onPress={async copied => {
+              await $.ui.copy({ text: commit.hash, surface: copied.surface })
+              $.ui.toast('提交号已复制')
+            }} /></Box>
+          </Box>
+          {files.length === 0 && (
+            <Text size="caption" dimColor color={opened?.problem === null ? undefined : 'error'}
+              wrap="truncate-end">
+              {opened?.problem ?? (opened?.files === null ? '正在读取改动…' : '没有文件改动')}
+            </Text>
+          )}
+          {files.slice(0, most).map(one => (
+            <Box gap="sm">
+              <Box width={2} flexShrink={0}>
+                <Text size="caption" mono color={FILE_COLOR[one.code] ?? 'warning'}>{CODES[one.code] ?? one.code}</Text>
+              </Box>
+              <Text size="caption" mono wrap="truncate-start">{one.path}</Text>
+            </Box>
+          ))}
+          {files.length > most && (
+            <Text size="caption" dimColor tabular>
+              还有 {files.length - most}{files.length >= 200 ? '+' : ''} 个文件
+            </Text>
+          )}
+          {isTerminal && <Text> </Text>}
+        </Box>
+      )
+    }
+
+    const commitRow = (
+      commit: Commit, line: GraphRow, next: GraphRow | undefined, lanes: number, root: string,
+    ) => {
+      const { mark } = labelsOf(commit)
+      const isOpen = opened?.hash === commit.hash
+      const head = (
+        <Box flexDirection="column" width="100%">
+          <Box gap="sm" alignItems="center">
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text weight="medium" wrap="truncate-end" color={isOpen ? 'claude' : undefined}>
+                {commit.subject || '（无说明）'}
+              </Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text size="caption" dimColor tabular>{ago(commit.at, clock)}</Text>
+            </Box>
+            {strut(NODE_Y * 2)}
+          </Box>
+          <Box alignItems="center">
+            {strut(ROW_PX - NODE_Y * 2)}
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              {commitNote(commit, line.tint, (e.props.bodyColumns - lanes * 3) * 0.8)}
+            </Box>
+          </Box>
+        </Box>
+      )
+      const isCard = e.surface === 'terminal'
+      const press = () => toggleCommit($, root, commit.hash)
+
+      return (
+        <Box key={commit.hash} gap="sm" alignItems="stretch" overflow="hidden" flexShrink={0}
+          height={isWindow ? WINDOW_STEP : undefined}>
+          {drawing === null ? (
+            <Box flexDirection="column" position="relative" overflow="hidden"
+              width={lanes * 2} flexShrink={0}>
+              {cells(rowCells(line, lanes, mark === 'none' ? '●' : '◆'))}
+              <Box position="absolute" top={1} left={0} flexDirection="column">
+                {Array.from({ length: isOpen ? RAIL_ROWS : 1 }, () => cells(belowCells(line, lanes)))}
+              </Box>
+            </Box>
+          ) : art(rowSvg(line, next, lanes, mark), graphWidth(lanes), GRAPH_PX,
+            commit.parents.length > 1 ? '合并提交' : '提交')}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+            {isWindow ? head : isCard ? (
+              <Button key={`commit:${commit.hash}`} plain label={commit.subject || commit.hash} onPress={press}>
+                {head}
+              </Button>
+            ) : (
+              <Box alignItems="center" gap="sm">
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>{head}</Box>
+                <Button key={`commit:${commit.hash}`} plain dimColor
+                  label={isOpen ? '收起' : '详情'} onPress={press} />
+              </Box>
+            )}
+            {isOpen && !isWindow && commitDetail(commit, SHOWN_CHANGES)}
+          </Box>
+        </Box>
+      )
+    }
+
+    /** 桌面端默认的提交图：整段画成一张图，由浏览器自己滚。还没读够时为 null。 */
+    const reelOf = (columns: number) => {
+      if (!isWindow || isPicking || openTab !== 'graph' || now.status !== 'ready') return null
+      if (map === null || map.root !== now.snapshot.root || history?.root !== map.root) return null
+      const total = history.isEnd ? history.commits.length : Math.max(history.commits.length, map.count)
+      const from = panelFrom(total)
+      const until = Math.min(total, from + REEL_ROWS)
+      if (history.commits.length < until) return null
+      const lines = layout(history.commits.slice(0, until + 1))
+      const rows = history.commits.slice(from, until).flatMap((commit, index) => {
+        const line = lines[from + index]
+        if (line === undefined) return []
+        const { labels, mark } = labelsOf(commit)
+        return [{ commit, line, mark, labels: labels.map(one => one.text), files: filesOf.get(commit.hash) ?? null }]
+      })
+      const width = mapWidth(columns)
+      const height = reelHeight(e.props.scroll.bodyRows)
+      // 不画「正在修改」的动画：图一变，滚动位置就会回到开头。
+      const spots = trees.map(one => ({ hash: one.head, isLive: false, isCurrent: one.isCurrent }))
+      return { ...reelSvg(map, width, height, spots, from, rows, lines[until], total), width, height, from, total, map }
+    }
+    const reel = reelOf(e.props.bodyColumns)
+
+    const liveTrees = trees.filter(one => lives.get(one.path) != null)
+    const reelPage = () => {
+      const [busy] = liveTrees
+      const busyLive = busy === undefined ? null : lives.get(busy.path) ?? null
+      if (reel === null || drawing === null || e.surface !== 'desktop') return null
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Box position="relative" overflow="hidden" alignSelf="flex-start">
+            <drawing.Svg source={reel.source} isInteractive width={reel.width} height={reel.height}
+              alt={`提交图，第 ${reel.from + 1} 到 ${reel.from + reel.count} 条，滚轮滚动`} />
+            {/* 实时光圈单独一层：下面那张图一变，滚动位置就会丢。 */}
+            <Box position="absolute" top={0} left={0}>
+              <drawing.Svg width={reel.width} height={OVERVIEW_PX}
+                source={rippleSvg(reel.map, reel.width, liveTrees.map(one => one.head))}
+                alt={liveTrees.length > 0 ? `正在修改：${liveTrees.map(labelOf).join('、')}` : '没有正在修改的工作树'} />
+            </Box>
+            <Box position="absolute" top={0} left={0} right={0} height={4.2} overflow="hidden">
+              <Client key="scrub" module="./scrub.tsx" props={{ width: reel.width, isLazy: true }}
+                width="100%" height={4.2} />
+            </Box>
+          </Box>
+          <Box alignItems="center" justifyContent="space-between" gap="sm">
+            <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
+              {/* 有人在改时这里换成实时信息，不另占一行，图的高度才不会变。 */}
+              {busy !== undefined && busyLive !== null ? liveLine(table, e.surface, 'reel-live', {
+                ...busyLive, label: labelOf(busy), file: baseName(busyLive.file),
+              }, clock, busy, 0, e.props.bodyColumns < 50) : <Text size="caption" dimColor tabular wrap="truncate-end">
+                第 {reel.from + 1}–{reel.from + reel.count} 条
+                {e.props.bodyColumns >= 50 ? ' · 指向看改动，点击固定' : ''}
+              </Text>}
+            </Box>
+            <Box gap="xs" flexShrink={0}>
+              {reel.from > 0 && (
+                <Button key="newest" dimColor label="最新" onPress={() => moveGraph($, 0, panelRows)} />
+              )}
+              {reel.from + reel.count < reel.total && (
+                <Button key="more" dimColor label="更早"
+                  onPress={() => moveGraph($, reel.from + reel.count - 1, panelRows)} />
+              )}
+              <Button key="pick-mode" dimColor label="完整列表" onPress={() => setPicking($, true)} />
+            </Box>
+          </Box>
+        </Box>
+      )
+    }
+
+    const graphPage = () => {
+      if (reel !== null) return reelPage()
+      if (now.status !== 'ready') return null
+      if (isWindow && !isPicking && history?.problem == null) return <Text dimColor>正在读取提交…</Text>
+      const { root } = now.snapshot
+      const commits = history?.root === root ? history.commits : []
+      const isEnd = history?.root === root && history.isEnd
+      const total = isEnd ? commits.length : Math.max(commits.length, map?.root === root ? map.count : 0)
+      const from = panelFrom(total)
+      const shown = commits.slice(from, from + panelRows)
+      const lines = layout(commits.slice(0, from + panelRows + 1))
+      const lanes = lanesOf(lines.slice(from, from + panelRows))
+      const pickedAt = opened === null ? -1 : commits.findIndex(one => one.hash === opened.hash)
+      const chosen = isWindow ? commits[pickedAt] : undefined
+      const missing = Math.min(panelRows, Math.max(0, total - from)) - shown.length
+      return (
+        <Box flexDirection="column" gap="sm">
+          <Box position="relative" overflow="hidden" flexDirection="column"
+            height={isWindow ? panelRows * WINDOW_STEP : undefined}>
+            <Box flexDirection="column" paddingLeft={isWindow ? 1 : 0} paddingRight={isWindow ? 2 : 0}>
+              {shown.map((one, index) => {
+                const line = lines[from + index]
+                return line === undefined ? null
+                  : commitRow(one, line, lines[from + index + 1], lanes, root)
+              })}
+              {/* 历史还没读到时先占住位置，长度不跳动。 */}
+              {drawing !== null && !isWindow && Array.from({ length: missing }, () => strut(ROW_PX))}
+            </Box>
+            {e.surface === 'desktop' && (
+              <Box position="absolute" top={0} left={0} right={0} height={panelRows * WINDOW_STEP}>
+                <Client key="roll" module="./roll.tsx" width="100%" height={panelRows * WINDOW_STEP}
+                  props={{
+                    rows: panelRows, step: WINDOW_STEP, offset: from, total,
+                    picked: pickedAt >= from && pickedAt < from + panelRows ? pickedAt - from : null,
+                  }} />
+              </Box>
+            )}
+          </Box>
+          {history?.problem != null && (
+            <Text size="caption" color="error">{history.problem}</Text>
+          )}
+          <Box alignItems="center" justifyContent="space-between" gap="sm">
+            <Text size="caption" dimColor tabular>
+              {shown.length === 0 ? '正在读取提交…'
+                : `第 ${from + 1}–${from + shown.length} 条，共 ${total} 条`}
+            </Text>
+            <Box gap="xs">
+              {from > 0 && (
+                <Button key="newest" dimColor label="最新" onPress={() => moveGraph($, 0, panelRows)} />
+              )}
+              {from > 0 && (
+                <Button key="newer" dimColor label="较新"
+                  onPress={() => moveGraph($, from - panelRows + 1, panelRows)} />
+              )}
+              {isWindow && isPicking && (
+                <Button key="pick-mode" dimColor label="返回滚动" onPress={() => setPicking($, false)} />
+              )}
+              {from + panelRows < total && (
+                <Button key="more" dimColor label="更早"
+                  onPress={() => moveGraph($, from + panelRows - 1, panelRows)} />
+              )}
+            </Box>
+          </Box>
+          {chosen !== undefined && (
+            <Box flexDirection="column" gap="xs">
+              <Box width="100%" height={0.06} backgroundColor="promptBorder" />
+              <Text weight="medium" wrap="truncate-end">{chosen.subject || '（无说明）'}</Text>
+              {commitDetail(chosen, WINDOW_FILES)}
+            </Box>
+          )}
+          {isWindow && chosen === undefined && (
+            <Text size="caption" dimColor>
+              按住列表上下拖，或拖右侧滑块、上方缩略图；点一条看改动，之后可用方向键
+            </Text>
+          )}
+        </Box>
+      )
+    }
+
+    const choices = [...saved, ...others.filter(one => !saved.some(own => samePath(own, one)))]
+    const canRemove = picked !== null && saved.some(one => samePath(one, picked))
+    const name = now.status === 'ready' ? now.snapshot.name
+      : now.status === 'error' && now.repo !== '' ? baseName(now.repo) : '工作树'
+
+    /** 图形界面用没有底色的小图标，其他界面用文字。 */
+    const tool = (key: string, label: string, path: string, press: () => unknown) => {
+      if (drawing === null || e.surface !== 'desktop') {
+        return <Button key={key} dimColor label={label} onPress={() => { void press() }} />
+      }
+      return (
+        <Button key={key} plain label={label} onPress={() => { void press() }}>
+          <Box padding="xs">
+            <drawing.Svg
+              source={`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#8A8A85" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`}
+              alt={label} width={16} height={16}
+            />
+          </Box>
+        </Button>
+      )
+    }
+
+    /** 下划线式页签：选中的加粗并带一条橙线。 */
+    const tabButton = (page: 'trees' | 'graph', label: string, count: number | null) => {
+      const isOn = openTab === page
+      if (e.surface !== 'desktop') {
+        return (
+          <Button key={`tab-${page}`} label={label} variant={isOn ? 'primary' : 'secondary'}
+            onPress={() => showTab($, page)} />
+        )
+      }
+      // 下划线放在按钮外面：悬停时的圆角底色只包住文字，不会和它叠在一起。
+      return (
+        <Box flexDirection="column" flexShrink={0}>
+          <Button key={`tab-${page}`} plain label={label} onPress={() => showTab($, page)}>
+            <Box gap="xs" alignItems="flex-end" paddingX={1} height={1.5}>
+              <Text weight={isOn ? 'semibold' : 'regular'} dimColor={!isOn}>{label}</Text>
+              {count !== null && <Box paddingBottom={0.05}><Text size="caption" dimColor tabular>{count}</Text></Box>}
+            </Box>
+          </Button>
+          <Box height={0.2} />
+          <Box width="100%" height={0.12} backgroundColor={isOn ? 'claude' : 'transparent'} />
+        </Box>
+      )
+    }
+
+    const header = (
+      <Box flexDirection="column" gap="sm">
+        <Box alignItems="center" justifyContent="space-between" gap="sm">
+          <Box flexShrink={1} minWidth={0}>
+            {choices.length > 0 ? (
+              <Select
+                key="repo"
+                value={picked ?? ''}
+                options={[
+                  { value: '', label: picked === null ? `${name}（自动）` : '自动（跟随会话）' },
+                  ...choices.map(one => ({ value: one, label: baseName(one) })),
+                ]}
+                onSelect={value => select($, value === '' ? null : value)}
+              />
+            ) : (
+              <Text size="heading" weight="semibold" wrap="truncate-end">{name}</Text>
+            )}
+          </Box>
+          <Box gap="xs" flexShrink={0} alignItems="center">
+            {canRemove && tool('remove', '移除', 'M3 8H13', () => removeRepo($, picked))}
+            {now.status !== 'empty' && tool('add', isAdding ? '取消' : '添加仓库',
+              isAdding ? 'M4 4L12 12M12 4L4 12' : 'M8 3V13M3 8H13',
+              () => update($, adding, was => !was))}
+            {tool('refresh', '刷新', 'M13 8A5 5 0 1 1 11.4 4.4M13 2.5V5.2H10.3', () => refresh($))}
+          </Box>
+        </Box>
+        {isAdding && now.status !== 'empty' && addField}
+        {now.status === 'ready' && (
+          <Box flexDirection="column">
+            <Box alignItems={isWindow ? 'flex-start' : 'center'} justifyContent="space-between" gap="sm">
+              <Box gap="xs" flexShrink={0}>
+                {tabButton('trees', '工作树', trees.length)}
+                {tabButton('graph', '提交图', map?.root === now.snapshot.root ? map.count : null)}
+              </Box>
+              <Box flexShrink={1} minWidth={0} height={isWindow ? 1.5 : undefined} alignItems="flex-end"
+                paddingBottom={isWindow ? 0.05 : 0}>
+                {hot > 0 && isWindow && pulse(table, e.surface, 'summary-pulse', 'caption')}
+                {summary}
+              </Box>
+            </Box>
+            {!isTerminal && <Box width="100%" height={0.06} backgroundColor="promptBorder" />}
+          </Box>
+        )}
+      </Box>
+    )
+
+    return (
+      <Box flexDirection="column" gap="md">
+        {header}
+        {now.status === 'loading' && <Text dimColor>正在读取工作树…</Text>}
+        {now.status === 'empty' && (
+          <Box flexDirection="column" gap="sm">
+            <Text dimColor>当前会话不在 Git 仓库里。添加一个仓库就能查看它的工作树。</Text>
+            {addField}
+          </Box>
+        )}
+        {now.status === 'error' && (
+          <Box flexDirection="column" gap="xs">
+            <Text color="error">读取失败</Text>
+            <Text size="caption" dimColor>{now.message}</Text>
+          </Box>
+        )}
+        {reel === null && thumbnail(e.props.bodyColumns)}
+        {openTab === 'graph' && graphPage()}
+        {openTab === 'trees' && trees.length > 0 && (
+          <Box flexDirection="column">{arrange(trees, now.status === 'ready' ? now.snapshot.base : null).map(row)}
+            {!isTerminal && (
+              <Box flexWrap="wrap" columnGap="md" rowGap="xs" alignItems="center">
+                {LEGEND.map(one => (
+                  <Box key={one.text} gap="xs" alignItems="center" flexShrink={0}>
+                    {drawing !== null && <drawing.Svg source={one.source} alt="" width={18} height={14} />}
+                    <Text size="caption" dimColor>{one.text}</Text>
+                  </Box>
+                ))}
+                <Text size="caption" dimColor>↓ 落后 ↑ 领先 {now.status === 'ready' ? now.snapshot.base : ''}</Text>
+              </Box>
+            )}
+          </Box>
+        )}
+        {openTab === 'trees' && recent.length > 0 && (
+          <Box flexDirection="column" gap="xs">
+            <Text size="caption" weight="semibold" dimColor>最近活动</Text>
+            {recent.map(eventRow)}
+          </Box>
+        )}
+      </Box>
+    )
+  })
+}
