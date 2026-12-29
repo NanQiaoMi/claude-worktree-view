@@ -17,9 +17,15 @@ export const HEAD_ROWS = 1.6
 const LEAST = { graph: 22, trees: 36 } as const
 
 /** 把剩余高度平分给每一条，底部不留空；取偶数，节点中心才能落在整像素上。 */
-export function fitRows(page: 'trees' | 'graph', rows: number): { visible: number; rowPx: number } {
+/** 工作树很少时行距最多放宽到这么多，剩下的地方留给最近活动 */
+const WIDEST = 44
+
+export function fitRows(page: 'trees' | 'graph', rows: number, count = Infinity): { visible: number; rowPx: number } {
   const room = (rows - HEAD_ROWS) * CELL.y
   const visible = Math.max(1, Math.floor(room / LEAST[page]))
+  if (page === 'trees' && count > 0 && count < visible) {
+    return { visible: count, rowPx: Math.min(WIDEST, Math.floor(room / count / 2) * 2) }
+  }
   return { visible, rowPx: Math.floor(room / visible / 2) * 2 }
 }
 /** 工作树每行两行字居中时，第一行上方空多少格 */
@@ -166,7 +172,7 @@ export type MiniMark = 'none' | 'tree'
 /** 提交图的枝条；返回文字起点。 */
 export function miniGraph(
   lines: readonly GraphRow[], marks: readonly MiniMark[], width: number, rowPx: number,
-): { blots: Blot[]; left: number } {
+): { blots: Blot[]; left: number; spots: [number, number][] } {
   const lanes = lanesOf(lines.slice(0, marks.length))
   // 只分两档宽度：滚动时分支数一变，文字也不会左右跳。
   const room = lanes <= 3 ? 42 : 66
@@ -174,13 +180,15 @@ export function miniGraph(
   const limit = { x: width, y: marks.length * rowPx }
   const nodeY = rowPx / 2
   const art = strokes(lines, marks.length, lanes, step, { row: rowPx, node: nodeY, turn: rowPx - 1 })
+  const spots: [number, number][] = []
   const nodes = marks.flatMap((mark, at) => {
     const line = lines[at]
     if (line === undefined) return []
     const spot = { x: Math.min(line.lane, lanes - 1) * step + step / 2 + 1, y: at * rowPx + nodeY }
+    spots[at] = [spot.x, spot.y]
     return node(spot, tintOf(line.tint), mark === 'tree' ? 'ring' : line.forks.length > 0 ? 'diamond' : 'plain')
   })
-  return { blots: round([...trace(art, limit), ...nodes]), left: room + 6 }
+  return { blots: round([...trace(art, limit), ...nodes]), left: room + 6, spots }
 }
 
 /** 光点从父枝流向节点的路线，单位是像素 */

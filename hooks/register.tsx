@@ -16,7 +16,8 @@ import type { Cell, GraphRow } from './graph'
 import { arrange, LIMB_NODE, LIMB_PX, limbCells, limbSvg, limbWidth } from './limbs'
 import type { Limb } from './limbs'
 import { CELL, fitRows, HEAD_ROWS, miniGraph, miniTrees, treePad } from './mini'
-import type { FloatProps, FloatRow } from './float'
+import type { Flow } from './mini'
+import type { FloatEvent, FloatProps, FloatRow } from './float'
 import { FILE_ROWS } from './live'
 import type { LiveFile, LiveProps } from './live'
 import {
@@ -687,22 +688,22 @@ export const register: Register = on => {
     const width = Math.min(FLOAT_COLUMNS, e.props.floatColumns - 2)
     const height = Math.min(FLOAT_ROWS, Math.floor(e.props.floatRows))
     if (width < 28 || height < 8) return next(e)
-    const [now, marks, clock, page, had, map, at] = await Promise.all([
+    const [now, marks, clock, page, had, map, at, events] = await Promise.all([
       read($, view), read($, touches), $.clock.now(), read($, tab), read($, graph),
-      read($, overview), read($, offsets),
+      read($, overview), read($, offsets), read($, activity),
     ])
     const isGraph = page === 'graph'
     const px = (width - 4) * CELL.x
     const trees = now.status === 'ready' ? now.snapshot.trees : []
-    const { visible, rowPx } = fitRows(isGraph ? 'graph' : 'trees', height - 2)
-    floatVisible = visible
-
     const limbs = now.status === 'ready' && trees.length > 0 ? arrange(trees, now.snapshot.base) : []
+    const { visible, rowPx } = fitRows(isGraph ? 'graph' : 'trees', height - 2, limbs.length)
+    floatVisible = visible
     const commits = now.status === 'ready' && had?.root === now.snapshot.root ? had.commits : []
     const count = isGraph ? commits.length : limbs.length
     const from = Math.max(0, Math.min(at[page], count - visible))
     const total = !isGraph || had?.isEnd || map === null || now.status !== 'ready' || map.root !== now.snapshot.root
       ? count : Math.max(map.count, count)
+    const busy = trees.filter(tree => liveOf(tree, marks[tree.path], clock) !== null)
     const brief = (when: number) => ago(when, clock).replace(/ |前$/g, '').replace('分钟', '分')
 
     const treePage = () => {
@@ -720,7 +721,7 @@ export const register: Register = on => {
           const base = now.status === 'ready' ? now.snapshot : null
           return {
             key: 'trunk', left, title: base?.base ?? '', side: brief(base?.baseAt ?? 0),
-            note: base?.baseSubject || ' ', noteColor: null, isLive: false, age: 0, isStrong: false,
+            note: base?.baseSubject || ' ', noteColor: null, isLive: false, age: 0, isStrong: false, live: null,
           }
         }
         const burst = bursts.get(tree.path)
@@ -733,11 +734,10 @@ export const register: Register = on => {
         return {
           key: tree.path, left, title: labelOf(tree), side: brief(tree.committedAt),
           age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
-          note: live !== null ? [
-            // 行数放前面，文件名再长也不会把它挤掉。
-            burst !== undefined && burst.added > 0 ? `+${burst.added}` : '',
-            burst !== undefined && burst.removed > 0 ? `−${burst.removed}` : '', baseName(live.file) || live.label,
-          ].filter(Boolean).join(' ')
+          live: live === null ? null : {
+            file: baseName(live.file) || live.label, added: burst?.added ?? 0, removed: burst?.removed ?? 0,
+          },
+          note: live !== null ? ''
             : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), sync, tree.subject]
               .filter(Boolean).join(' · '),
           noteColor: live !== null ? 'claude' : isBad ? 'error' : tree.total > 0 ? 'warning' : null,
@@ -750,20 +750,33 @@ export const register: Register = on => {
       const lines = layout(commits.slice(0, from + visible + 1)).slice(from)
       const shown = commits.slice(from, from + visible)
       const heads = shown.map(commit => trees.some(one => one.head === commit.hash))
-      const { blots, left } = miniGraph(lines, heads.map(one => one ? 'tree' : 'none'), px, rowPx)
+      const { blots, left, spots } = miniGraph(lines, heads.map(one => one ? 'tree' : 'none'), px, rowPx)
       const rows = shown.map((commit, index): FloatRow => ({
         key: commit.hash, left: left / CELL.x, title: commit.subject || '（无说明）', side: brief(commit.at),
-        note: '', noteColor: null, isLive: false, age: 0, isStrong: heads[index] ?? false,
+        note: '', noteColor: null, isLive: false, age: 0, isStrong: heads[index] ?? false, live: null,
       }))
-      return { art: blots, flows: [], rows }
+      // 正在修改的工作树停在哪条提交上，哪条的节点就跟着呼吸。
+      const flows = shown.flatMap((commit, index): Flow[] => {
+        const spot = spots[index]
+        return spot !== undefined && busy.some(one => one.head === commit.hash) ? [{ path: [], at: spot }] : []
+      })
+      return { art: blots, flows, rows }
     }
     const drawn = isGraph ? commitPage() : treePage()
+    // 工作树少、放不满时，剩下的地方显示最近活动。
+    const area = height - 2 - HEAD_ROWS
+    const spare = isGraph || count === 0 ? 0 : Math.max(0, Math.floor((area - count * rowPx / CELL.y - 0.4) / 1.15))
+    const recent = events.filter(one => trees.some(tree => tree.path === one.tree) || one.kind === 'removed')
+      .slice(0, spare).map((one): FloatEvent => ({
+        ...ACTIVITY_LOOK[one.kind], branch: one.branch, side: brief(one.at),
+        text: one.kind === 'edit' ? baseName(one.text) : one.text,
+      }))
     const props: FloatProps = {
       ...drawn, page, cell: { ...CELL }, rowHeight: rowPx / CELL.y, head: HEAD_ROWS,
       pad: isGraph ? (rowPx / CELL.y - 1) / 2 : treePad(rowPx),
       hint: now.status === 'empty' ? '还没有选择仓库，点「展开」添加'
         : now.status === 'error' ? `读取失败：${now.message}` : count === 0 ? had?.problem ?? '正在读取…' : '',
-      offset: from, count, total, visible,
+      offset: from, count, total, visible, area, recent, busy: busy.length,
     }
     return (
       <Box width={0}>
