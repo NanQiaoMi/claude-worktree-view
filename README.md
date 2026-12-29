@@ -62,6 +62,8 @@ claude plugin install worktree-view --marketplace NanQiaoMi/claude-worktree-view
 
 45 秒没有新改动就熄灭，本轮行数重新计。
 
+小窗的标题栏会显示几个工作树正在被修改，两页都有实时标记。工作树少时，空出的地方显示最近活动。
+
 ### 提交图
 
 - 包含所有本地分支、远程分支和标签，并标出各工作树停在哪个提交。

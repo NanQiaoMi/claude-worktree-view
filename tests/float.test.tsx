@@ -1,4 +1,5 @@
 import { expect, test } from 'claude-code/testing'
+import { fitRows } from '../hooks/mini'
 import { BAND, engine, openCount, settle, start } from './engine'
 
 const beside = (surface: 'desktop' | 'terminal', over = {}) => ({
@@ -37,6 +38,15 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
   await click(9, 0)
   expect([await has('提交 0'), await has('提交 5'), await has('提交 6')]).toEqual([true, true, false])
   expect(await blots() < 600).toBe(true)
+
+  // 切页后下划线滑到「提交图」下面，停稳后不再移动。
+  const lines = async () => (await ui.findAll({ type: 'Box', in: 'float' }))
+    .filter((one: any) => one.props.top === 1.24).map((one: any) => one.props.left)
+  await ui.advance(80)
+  const [early] = await lines()
+  await ui.advance(1500)
+  expect(await lines()).toEqual([8])
+  expect(early > 0 && early < 8).toBe(true)
 
   // 向上拖三格正好两条（每条一格半）。
   await at('down', 5, 9)
@@ -79,4 +89,10 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
     expect(await none.find({ type: 'Text', text: 'empty' })).toBeDefined()
     await none.unmount()
   }
+})
+
+test('工作树少时行距放宽但有上限，剩下的地方留给最近活动', async () => {
+  expect(fitRows('trees', 13, 9)).toEqual({ visible: 5, rowPx: 36 })
+  expect(fitRows('trees', 13, 4)).toEqual({ visible: 4, rowPx: 44 })
+  expect(fitRows('trees', 13, 2)).toEqual({ visible: 2, rowPx: 44 })
 })
