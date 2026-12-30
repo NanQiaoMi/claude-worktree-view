@@ -24,3 +24,16 @@ export const LEGEND = [
   { text: '未提交', source: mark('<path d="M9 13C4.2 9.4 5.2 3.6 9 1C12.8 3.6 13.8 9.4 9 13Z" fill="#E0A83A"/>') },
   { text: '无新提交', source: mark(`<path d="M2 7H17" stroke="${TINTS[3]}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 4.4"/>`) },
 ] as const
+
+const EVENT_TINTS = { edit: '#D9A441', commit: '#4FAE6E', move: '#8a8a85', switch: TINTS[0], added: '#4FAE6E', removed: '#D9534F' }
+/** 「最近活动」左侧的时间线；刚发生的一条会闪一下。at 让每条的图各不相同。 */
+export function eventSvg(kind: keyof typeof EVENT_TINTS, at: number, isFirst: boolean, isLast: boolean, isNew: boolean): string {
+  const color = EVENT_TINTS[kind]
+  const line = isFirst && isLast ? '' : `<path d="M6 ${isFirst ? 11 : 0}V${isLast ? 11 : 22}" stroke="#8a8a85" stroke-opacity=".35" stroke-width="1.2"/>`
+  const flash = isNew ? `<style>.n,.o{transform-origin:6px 11px;animation:n .45s cubic-bezier(.3,1.6,.5,1)}.o{opacity:0;animation:o 1s ease-out 2}@keyframes n{0%{transform:scale(0)}}@keyframes o{0%{transform:scale(1);opacity:.7}100%{transform:scale(2);opacity:0}}@media(prefers-reduced-motion:reduce){.n,.o{animation:none}}</style><circle class="o" cx="6" cy="11" r="3" fill="${color}"/>` : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="22" viewBox="0 0 12 22" data-at="${at}">${line}${flash}<circle class="n" cx="6" cy="11" r="3" fill="${color}"/></svg>`
+}
+
+/** 展开箭头：展开时转到朝下 */
+export const arrowSvg = (isOpen: boolean) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><style>.a{transform-origin:8px 8px;${isOpen ? 'transform:rotate(90deg);animation:a .22s ease-out' : ''}}@keyframes a{0%{transform:rotate(0)}}@media(prefers-reduced-motion:reduce){.a{animation:none}}</style><path class="a" d="M6 3.8L10.2 8L6 12.2" fill="none" stroke="#8A8A85" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`

@@ -107,7 +107,47 @@ export function rippleSvg(view: Overview, width: number, hashes: readonly string
     const at = `cx="${x(head.row).toFixed(1)}" cy="${y(head.lane, head.row).toFixed(1)}"`
     return [`<circle class="w" ${at} r="4"/><circle class="w late" ${at} r="4"/><circle ${at} r="4" fill="${TINTS[0]}"/><circle ${at} r="1.4" fill="#fff"/>`]
   })
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${OVERVIEW_PX}" viewBox="0 0 ${width} ${OVERVIEW_PX}"><style>${WAVE_CSS}</style>${rings.join('')}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${OVERVIEW_PX}" viewBox="0 0 ${width} ${OVERVIEW_PX}"><style>${WAVE_CSS}${IN_CSS}</style><g class="in">${rings.join('')}</g></svg>`
+}
+
+/** 标记等枝蔓画到那里才浮现 */
+const IN_CSS = '.in{animation:in .35s .65s ease-out backwards}@keyframes in{0%{opacity:0}}@media(prefers-reduced-motion:reduce){.in{animation:none}}'
+/** 从左到右画出来；系统设为减少动态时直接显示 */
+const DRAW_CSS = '.vr{transform-origin:left;animation:v .9s cubic-bezier(.3,.1,.2,1) backwards}@keyframes v{0%{transform:scaleX(0)}}@media(prefers-reduced-motion:reduce){.vr{animation:none}}'
+
+/** 工作树的位置和灰框，与枝蔓分开画：它们常变，枝蔓不常变。 */
+function marksOf(
+  view: Overview, width: number, spots: readonly Spot[],
+  range: { from: number; to: number } | null, height: number,
+): { frame: string; dots: string; style: string } {
+  const { x, y } = scaleOf(view, width, height)
+  const n = (value: number) => value.toFixed(1)
+  const dots = spots.flatMap(spot => {
+    const head = view.heads[spot.hash]
+    if (head === undefined) return []
+    const color = spot.isLive || spot.isCurrent ? TINTS[0] : TINTS[head.tint % TINTS.length]
+    const at = `cx="${n(x(head.row))}" cy="${n(y(head.lane, head.row))}"`
+    return [
+      (spot.isLive ? `<circle class="w" ${at} r="4"/><circle class="w late" ${at} r="4"/>`
+        : `<circle ${at} r="7.5" fill="${color}" opacity=".24"/>`)
+      + `<circle ${at} r="3.6" fill="${color}"/><circle ${at} r="1.3" fill="#fff"/>`,
+    ]
+  }).join('')
+  const right = range === null ? 0 : Math.min(width - 2, x(range.from) + 5)
+  const edge = range === null ? 0 : Math.min(right - 10, x(Math.min(range.to, view.count) - 1) - 5)
+  const frame = range === null ? ''
+    : `<rect x="${n(edge)}" y="1.5" width="${n(right - edge)}" height="${height - 3}" rx="5" fill="${TINTS[0]}" fill-opacity=".14" stroke="${TINTS[0]}" stroke-opacity=".8" stroke-width="1.5"/>`
+  return { frame, dots, style: spots.some(one => one.isLive) ? `<style>${WAVE_CSS}</style>` : '' }
+}
+
+/** 单独一层的标记，盖在不带标记的缩略图上：开始或停止修改时，下面的图不用重画。 */
+export function marksSvg(
+  view: Overview, width: number, spots: readonly Spot[], range: { from: number; to: number } | null, isEntering: boolean,
+): string {
+  const { frame, dots, style } = marksOf(view, width, spots, range, OVERVIEW_PX)
+  const enter = isEntering
+    ? `<style>${IN_CSS}</style>` : ''
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${OVERVIEW_PX}" viewBox="0 0 ${width} ${OVERVIEW_PX}">${style}${enter}${frame}<g class="in">${dots}</g></svg>`
 }
 
 export function overviewSvg(
@@ -115,6 +155,8 @@ export function overviewSvg(
   /** 灰框标出的提交范围 */
   range: { from: number; to: number } | null,
   height = OVERVIEW_PX,
+  /** 出现时从最早的提交画到最新的 */
+  isEntering = false,
 ): string {
   const { step, x, y } = scaleOf(view, width, height)
   const n = (value: number) => value.toFixed(1)
@@ -160,27 +202,11 @@ export function overviewSvg(
       + `<path d="${d}" stroke="${color}" stroke-width="${size}" opacity="${isTrunk || isHead ? 1 : 0.7}"/>`
   }
 
-  const dots = spots.flatMap(spot => {
-    const head = view.heads[spot.hash]
-    if (head === undefined) return []
-    const color = spot.isLive || spot.isCurrent ? TINTS[0] : TINTS[head.tint % TINTS.length]
-    const cx = n(x(head.row))
-    const cy = n(y(head.lane, head.row))
-    return [
-      `<circle${spot.isLive ? ' class="halo"' : ''} cx="${cx}" cy="${cy}" r="7.5" fill="${color}" opacity=".24"/>`
-      + `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${color}"/><circle cx="${cx}" cy="${cy}" r="1.3" fill="#fff"/>`,
-    ]
-  })
-  const right = range === null ? 0 : Math.min(width - 2, x(range.from) + 5)
-  const edge = range === null ? 0 : Math.min(right - 10, x(Math.min(range.to, view.count) - 1) - 5)
-  const frame = range === null ? ''
-    : `<rect x="${n(edge)}" y="1.5" width="${n(right - edge)}" height="${height - 3}" rx="5" fill="${TINTS[0]}" fill-opacity=".14" stroke="${TINTS[0]}" stroke-opacity=".8" stroke-width="1.5"/>`
-  const style = spots.some(one => one.isLive)
-    ? '<style>.halo{transform-origin:center;transform-box:fill-box;animation:b 1.8s ease-in-out infinite}@keyframes b{50%{transform:scale(1.4);opacity:.42}}@media(prefers-reduced-motion:reduce){.halo{animation:none}}</style>'
-    : ''
+  const { frame, dots, style } = marksOf(view, width, spots, range, height)
+  const enter = isEntering ? `<style>${DRAW_CSS}${IN_CSS}</style>` : ''
   const back = [...view.strands].sort((a, b) =>
     Number(a.lane === 0) - Number(b.lane === 0) || Number(headTints.has(a.tint)) - Number(headTints.has(b.tint)))
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${style}<defs><linearGradient id="vf"><stop stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff"/></linearGradient><mask id="vm" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><rect width="${width}" height="${height}" fill="url(#vf)"/></mask></defs>${frame}<g mask="url(#vm)" fill="none" stroke-linecap="round" stroke-linejoin="round">${back.map(draw).join('')}</g>${dots.join('')}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${style}${enter}<defs><linearGradient id="vf"><stop stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff"/></linearGradient><mask id="vm" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><rect${isEntering ? ' class="vr"' : ''} width="${width}" height="${height}" fill="url(#vf)"/></mask></defs>${frame}<g mask="url(#vm)" fill="none" stroke-linecap="round" stroke-linejoin="round">${back.map(draw).join('')}</g>${isEntering ? `<g class="in">${dots}</g>` : dots}</svg>`
 }
 
 const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇']

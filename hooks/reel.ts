@@ -146,7 +146,7 @@ export function reelSvg(
   const left = ART_PX + 8
   const room = width - left - 6
   // 下方留给改动文件，其余是提交列表。
-  const detail = Math.max(150, Math.min(250, Math.round(height * 0.29)))
+  const detail = Math.max(150, Math.min(220, Math.round(height * 0.26)))
   const view = height - HEAD_PX - detail
   const most = Math.floor((detail - 66) / 19)
   const parts: string[] = []
@@ -156,7 +156,7 @@ export function reelSvg(
   let size = 0
   let count = 0
   const art = strokes(next === undefined ? lines : [...lines, next], rows.length, lanes, step)
-  const strip = overviewSvg(map, width, spots, null)
+  const strip = overviewSvg(map, width, spots, null, OVERVIEW_PX, true)
   // 样式和页眉约占四千字符。
   const budget = MOST_CHARS - art.length - strip.length - 5000
   for (const { commit, line, mark, labels, files } of rows) {
@@ -214,9 +214,11 @@ svg:not(:has(.r:hover,.r:focus,.d:hover)) #d0{visibility:visible}
 ${rules.join('')}.d:hover{visibility:visible}
 svg:has(.r:focus) .d{visibility:hidden!important}
 ${pins.join('')}#none{visibility:visible!important;transition:none}
+/* 打开时最上面几条依次浮现；这段是固定的，不影响滚动位置 */
+.r{animation:i .35s ease-out backwards}.l{animation:i .6s ease-out backwards}${Array.from({ length: 11 }, (_, at) => `#r${at + 1}{animation-delay:${(at + 1) * 35}ms}`).join('')}@keyframes i{0%{opacity:0}}@media(prefers-reduced-motion:reduce){.r,.l{animation:none}}
 @supports(animation-timeline:scroll()){.p{animation:p linear both;animation-timeline:scroll(root)}.b{animation:b linear both;animation-timeline:scroll(root)}}
 @keyframes p{to{transform:translateY(-${travel}px)}}
 @keyframes b{to{transform:translateX(${(end - start).toFixed(1)}px)}}
-</style><clipPath id="k"><rect y="${HEAD_PX}" width="${width}" height="${view}"/></clipPath><linearGradient id="e" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset="${(8 / view).toFixed(4)}" stop-color="#fff"/><stop offset="${(1 - 20 / view).toFixed(4)}" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="m" maskUnits="userSpaceOnUse" x="0" y="${HEAD_PX}" width="${width}" height="${view}"><rect y="${HEAD_PX}" width="${width}" height="${view}" fill="url(#e)"/></mask><g clip-path="url(#k)" mask="url(#m)"><g class="p"><g transform="translate(0 ${HEAD_PX})"><g fill="none" stroke-linecap="round">${art}</g>${parts.join('')}${isLast ? '' : `<text class="q" x="${width / 2}" y="${list - 10}" text-anchor="middle">点下方「更早」继续</text>`}</g></g></g>${strip}<rect class="b" x="${(start - 6).toFixed(1)}" y="1.5" width="12" height="${OVERVIEW_PX - 3}" rx="5" fill="#D97757" fill-opacity=".16" stroke="#D97757" stroke-width="1.5"/><text class="q" y="${OVERVIEW_PX + 13}">${dateOf(map.oldestAt).slice(0, 10)}</text><text class="q" x="${width / 2}" y="${OVERVIEW_PX + 13}" text-anchor="middle">${map.isCut ? '最近 ' : ''}${map.count} 个提交</text><text class="q" x="${width}" y="${OVERVIEW_PX + 13}" text-anchor="end">${dateOf(map.newestAt).slice(0, 10)}</text><path d="M0 ${foot + .5}H${width}" stroke="#8a8a85" stroke-opacity=".35"/><g transform="translate(0 ${foot + 4})">${details.join('')}</g></svg>`
+</style><clipPath id="k"><rect y="${HEAD_PX}" width="${width}" height="${view}"/></clipPath><linearGradient id="e" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset="${(8 / view).toFixed(4)}" stop-color="#fff"/><stop offset="${(1 - 20 / view).toFixed(4)}" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="m" maskUnits="userSpaceOnUse" x="0" y="${HEAD_PX}" width="${width}" height="${view}"><rect y="${HEAD_PX}" width="${width}" height="${view}" fill="url(#e)"/></mask><g clip-path="url(#k)" mask="url(#m)"><g class="p"><g transform="translate(0 ${HEAD_PX})"><g class="l" fill="none" stroke-linecap="round">${art}</g>${parts.join('')}${isLast ? '' : `<text class="q" x="${width / 2}" y="${list - 10}" text-anchor="middle">点下方「更早」继续</text>`}</g></g></g>${strip}<rect class="b" x="${(start - 6).toFixed(1)}" y="1.5" width="12" height="${OVERVIEW_PX - 3}" rx="5" fill="#D97757" fill-opacity=".16" stroke="#D97757" stroke-width="1.5"/><text class="q" y="${OVERVIEW_PX + 13}">${dateOf(map.oldestAt).slice(0, 10)}</text><text class="q" x="${width / 2}" y="${OVERVIEW_PX + 13}" text-anchor="middle">${map.isCut ? '最近 ' : ''}${map.count} 个提交</text><text class="q" x="${width}" y="${OVERVIEW_PX + 13}" text-anchor="end">${dateOf(map.newestAt).slice(0, 10)}</text><path d="M0 ${foot + .5}H${width}" stroke="#8a8a85" stroke-opacity=".35"/><g transform="translate(0 ${foot + 4})">${details.join('')}</g></svg>`
   return { source, count }
 }

@@ -138,7 +138,7 @@ test('提交图按需加载：不打开不读，每次一页，点开才读文�
   await go('down', 10, 6)
   await go('up', 10, 6)
   expect(count('show')).toBe(1)
-  expect(await ui.find({ type: 'Text', text: /src\/歌词\.ts/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^歌词\.ts\s+src$/ })).toBeDefined()
   expect(await ui.find({ key: 'copy:bbbbbbb2' })).toBeDefined()
   await ui.press({ key: 'more' })
   await settle()
