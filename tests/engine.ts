@@ -85,10 +85,11 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
     }
     if (line.startsWith('rev-list --topo-order')) return ok('')
     if (line.startsWith('log --topo-order -z')) return ok(history(Number(argv[argv.indexOf('-n') + 1])))
-    if (line.startsWith('show')) return ok(['M', 'src/歌词.ts', 'R100', 'old.ts', 'new.ts', ''].join(Z))
+    if (line.startsWith('show')) return ok([':100644 100644 a b M', 'src/歌词.ts', ':100644 100644 a b R100', 'old.ts', 'new.ts', ''].join(Z))
     if (line.startsWith('log --no-walk')) {
       return ok(argv.filter(one => /^(c\d+|bbbbbbb2)$/.test(one))
-        .map(one => `\x1e${one}\x1f${Z}M${Z}src/${one}.ts${Z}R090${Z}old.ts${Z}new-${one}.ts${Z}`).join(''))
+        .map(one => `\x1e${one}\x1f${Z}\n:100644 100644 a b M${Z}src/${one}.ts${Z}:100644 100644 a b R090${Z}old.ts${Z}new-${one}.ts${Z}`
+          + (argv.includes('--numstat') ? `12\t3\tsrc/${one}.ts${Z}1\t0\t${Z}old.ts${Z}new-${one}.ts${Z}` : '')).join(''))
     }
     if (line.startsWith('log')) return ok('1799996400 修复 歌词\n')
     if (line.startsWith('diff')) return ok(' 2 files changed, 12 insertions(+), 3 deletions(-)\n')

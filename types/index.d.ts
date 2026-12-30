@@ -73,7 +73,12 @@ export type Commit = {
   subject: string
 }
 
-export type CommitFile = { code: string; path: string }
+export type CommitFile = {
+  code: string
+  path: string
+  /** 增、删的行数；二进制文件没有行数，null 表示没有读到 */
+  lines: [added: number, removed: number] | 'binary' | null
+}
 
 export type Graph = {
   root: string

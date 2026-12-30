@@ -1,4 +1,5 @@
 import type { ClientModule } from 'claude-code'
+import { GAP, LINE, ROW } from './space'
 
 export type LiveFile = { word: string; path: string; age: number }
 export type LiveProps = {
@@ -22,8 +23,6 @@ const WINDOW = 4
 const TICK_MS = 100
 /** 多久没有新改动就算停下，与 register.tsx 的 ACTIVE_MS 一致 */
 const FADE_SECONDS = 45
-/** 每个文件一行占几格高 */
-export const FILE_ROWS = 0.9
 
 export const agoSeconds = (seconds: number) =>
   seconds < 2 ? '刚刚' : seconds < 60 ? `${seconds} 秒前` : `${Math.floor(seconds / 60)} 分钟前`
@@ -66,7 +65,7 @@ const Live: ClientModule<LiveProps, State> = (props, surface) => {
     : [cut(0, at), cut(at, at + WINDOW), cut(at + WINDOW)]
 
   const head = (
-    <Box gap="sm" alignItems="center">
+    <Box gap={GAP.item} alignItems="center">
       {!props.isBrief && <Box flexShrink={0}><Text size="caption" color="claude">{props.label}</Text></Box>}
       <Box flexShrink={1} minWidth={0}>
         <Text size="caption" mono wrap="truncate-end">
@@ -74,7 +73,7 @@ const Live: ClientModule<LiveProps, State> = (props, surface) => {
         </Text>
       </Box>
       {!props.isBrief && added + removed > 0 && (
-        <Box flexShrink={0} gap="xs">
+        <Box flexShrink={0} gap={GAP.tight}>
           {props.scope !== '' && <Text size="caption" dimColor>{props.scope}</Text>}
           {added > 0 && <Text size="caption" color="success" tabular>+{added}</Text>}
           {removed > 0 && <Text size="caption" color="error" tabular>−{removed}</Text>}
@@ -85,19 +84,20 @@ const Live: ClientModule<LiveProps, State> = (props, surface) => {
       </Box>
     </Box>
   )
-  if (props.files.length === 0) return head
+  // 只有大面板的分支里才写「本轮」，那里每行一样高；别处跟着所在的那一行。
+  if (props.scope === '') return head
   return (
     <Box flexDirection="column">
-      <Box height={FILE_ROWS} flexDirection="column">{head}</Box>
+      <Box height={ROW} flexDirection="column" justifyContent="center">{head}</Box>
       {props.files.map(one => {
         const left = Math.max(0, 1 - (one.age + passed) / FADE_SECONDS)
         return (
-          <Box key={one.path} gap="sm" alignItems="center" height={FILE_ROWS}>
+          <Box key={one.path} gap={GAP.item} alignItems="center" height={ROW}>
             <Box flexShrink={0}><Text size="caption" dimColor>{one.word}</Text></Box>
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text size="caption" mono dimColor wrap="truncate-end">{one.path.slice(one.path.lastIndexOf('/') + 1)}</Text>
             </Box>
-            <Box width={4} height={0.15} flexShrink={0} backgroundColor="promptBorder">
+            <Box width={4} height={LINE.bar} flexShrink={0} backgroundColor="promptBorder">
               {left > 0 && <Box width={`${Math.max(4, Math.round(left * 100))}%`} height="100%" backgroundColor="claude" />}
             </Box>
             <Box flexShrink={0}>

@@ -10,7 +10,7 @@ import { OVERVIEW_PX, overviewSvg, type Spot, xAt } from './overview'
 export const REEL_ROWS = 160
 const HEAD_PX = OVERVIEW_PX + 24
 /** 一张图最多 131072 个字符，留些余量 */
-const MOST_CHARS = 126_000
+const MOST_CHARS = 129_000
 
 /** 面板剩下多少像素就用多少；rows 是面板能显示的行数，每行 20 像素。 */
 export function reelHeight(rows: number): number {
@@ -55,6 +55,76 @@ function titleOf(text: string): string {
   const kind = /^[a-z]+(\([^)]*\))?!?:\s/.exec(text)?.[0]
   return kind === undefined ? esc(text) : `<tspan class="k">${esc(kind)}</tspan>${esc(text.slice(kind.length))}`
 }
+
+/** 条形图左边写「新增」「删除」，右边写行数 */
+const BAR_LEFT = 34
+const BAR_RIGHT = 52
+/** 不足这么多行时条形画不满，免得只改一行也占满整条 */
+const BAR_LEAST = 20
+/** 下方说明、改动文件的行距，和大面板其他地方一致 */
+const LIST_STEP = 20
+const LIST_FROM = 22
+/** 改动文件从第几行开始：前面是提交说明，以及提交号、作者这一行 */
+const LIST_HEAD = 2
+
+type Lines = CommitFile['lines']
+const signed = (lines: Lines) => !Array.isArray(lines) ? ''
+  : [lines[0] > 0 ? `+${lines[0]}` : '', lines[1] > 0 ? `−${lines[1]}` : ''].filter(Boolean).join(' ')
+/** 接在一行文字后面、右对齐的「+增 −删」；二进制文件没有行数，直接写明 */
+function countText(lines: Lines, x: number): string {
+  if (lines === 'binary') return `<tspan class="n q" x="${x}">二进制</tspan>`
+  const [first = '', second] = signed(lines).split(' ')
+  if (first === '') return ''
+  return `<tspan class="n ${first.startsWith('+') ? 'A' : 'D'}" x="${x}">${first}${second === undefined ? '' : ` <tspan class="D">${second}</tspan>`}</tspan>`
+}
+
+/** 一条提交合计增删几行；只要有文件没读到行数就为 null */
+export function sumLines(files: readonly CommitFile[]): { added: number; removed: number; binary: number } | null {
+  let added = 0
+  let removed = 0
+  let binary = 0
+  let known = 0
+  for (const { lines } of files) {
+    if (lines === null) continue
+    known += 1
+    if (lines === 'binary') binary += 1
+    else {
+      added += lines[0]
+      removed += lines[1]
+    }
+  }
+  // 缺一个文件就不是合计，宁可不写。
+  return known === 0 || known < files.length ? null : { added, removed, binary }
+}
+
+/**
+ * 文件清单下方剩余位置里的增删条形图，绿增红删。
+ * 地方够时分两行，不够时并成一条，再不够就不画，返回空串。
+ */
+export function linesSvg(added: number, removed: number, width: number, top: number, room: number): string {
+  if (room < 24 || added + removed === 0) return ''
+  const isSplit = room >= 52
+  const group = (inside: string) => `<g>${inside}</g>`
+  if (!isSplit) {
+    // 只剩一条的位置：整条是全部改动，看增删各占多少；很少的一边也留 4 像素，免得看不见。
+    const y = top + 12
+    const cut = removed === 0 ? width : added === 0 ? 0
+      : Math.max(4, Math.min(width - 6, Math.round(((width - 2) * added) / (added + removed))))
+    return group((cut > 0 ? `<rect class="w A" y="${y}" width="${cut}"/>` : '')
+      + (removed > 0 ? `<rect class="w D" x="${cut > 0 ? cut + 2 : 0}" y="${y}" width="${width - (cut > 0 ? cut + 2 : 0)}"/>` : ''))
+  }
+  const long = width - BAR_LEFT - BAR_RIGHT
+  const full = Math.max(BAR_LEAST, added, removed)
+  const sizeOf = (count: number) => Math.max(4, Math.round((long * count) / full))
+  const hasTitle = room >= 92
+  const step = Math.min(28, Math.floor((room - 12) / 2))
+  const first = top + 12 + (hasTitle ? 28 : 8)
+  const bar = (name: string, code: string, count: number, y: number) =>
+    `<text class="q" y="${y}">${name}<tspan class="n ${count > 0 ? code : 'q'}" x="${width}">${count}</tspan></text><rect y="${y - 8}"/>${count > 0 ? `<rect class="u ${code}" y="${y - 8}" width="${sizeOf(count)}"/>` : ''}`
+  return group((hasTitle ? `<text class="q" y="${top + 18}">增删行数</text>` : '')
+    + bar('新增', 'A', added, first) + bar('删除', 'D', removed, first + step))
+}
+
 /** 枝条区固定宽度：各段历史的分支数不同，文字也不会左右跳 */
 const ART_PX = 66
 
@@ -148,11 +218,13 @@ export function reelSvg(
   // 下方留给改动文件，其余是提交列表。
   const detail = Math.max(150, Math.min(220, Math.round(height * 0.26)))
   const view = height - HEAD_PX - detail
-  const most = Math.floor((detail - 66) / 19)
+  const most = Math.floor((detail - 50) / LIST_STEP)
   const parts: string[] = []
   const details: string[] = []
   const rules: string[] = []
   const pins: string[] = []
+  /** 普通节点按颜色连成一笔：长度为 0 的圆头线就是一个圆点 */
+  const dots = new Map<string, string>()
   let size = 0
   let count = 0
   const art = strokes(next === undefined ? lines : [...lines, next], rows.length, lanes, step)
@@ -163,11 +235,11 @@ export function reelSvg(
     const y = count * ROW_PX
     const cx = Math.min(line.lane, lanes - 1) * step + step / 2 + 1
     const color = mark === 'current' ? tintOf(0) : tintOf(line.tint)
-    const node = mark !== 'none'
+    const isPlain = mark === 'none' && line.forks.length === 0
+    const dot = isPlain ? `M${cx} ${y + NODE_Y}h0` : ''
+    const node = isPlain ? '' : mark !== 'none'
       ? `<circle cx="${cx}" cy="${y + NODE_Y}" r="9" fill="${color}" opacity=".2"/><circle cx="${cx}" cy="${y + NODE_Y}" r="4.8" fill="${color}"/><circle cx="${cx}" cy="${y + NODE_Y}" r="1.7" fill="#fff"/>`
-      : line.forks.length > 0
-        ? `<path d="M${cx} ${y + NODE_Y - 5}l5 5l-5 5l-5-5z" fill="${color}"/>`
-        : `<circle cx="${cx}" cy="${y + NODE_Y}" r="4.8" fill="${color}"/>`
+      : `<path d="M${cx} ${y + NODE_Y - 5}l5 5l-5 5l-5-5z" fill="${color}"/>`
     const day = dateOf(commit.at).slice(5)
     const tag = labels.length > 0
       ? `<tspan fill="${color}" font-weight="600">${esc(cut(labels.join('  '), room - 84, 12))}</tspan>`
@@ -175,25 +247,45 @@ export function reelSvg(
     // 工作树所在的提交，用一串细点把节点和文字连起来。
     const lead = mark === 'none' || left - cx < 34 ? ''
       : `<path d="M${cx + 15} ${y + NODE_Y}H${left - 9}" stroke="${color}" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="0 6" opacity=".5"/>`
-    const part = `<g class="r" id="r${count}" tabindex="0"><rect class="h" y="${y}" width="${width}" height="${ROW_PX - 4}" rx="8"/>${lead}${node}<text class="s" x="${left}" y="${y + 20}">${titleOf(cut(commit.subject || '（无说明）', room, 14))}</text><text class="q" x="${left}" y="${y + 38}">${tag}</text><text class="q" x="${width - 6}" y="${y + 38}" text-anchor="end">${day}</text></g>`
+    const part = `<g class="item" id="r${count}" tabindex="0"><rect y="${y}"/>${lead}${node}<text class="s" y="${y + 20}">${titleOf(cut(commit.subject || '（无说明）', room, 14))}</text><text class="q" y="${y + 38}">${tag}</text><text class="q n" y="${y + 38}">${day}</text></g>`
     const shown = files === null ? [] : files.slice(0, files.length > most ? most - 1 : most)
-    const list = shown.map((one, at) =>
-      `<text y="${64 + at * 19}"><tspan class="${one.code}">${CODES[one.code] ?? one.code}</tspan><tspan class="f" x="22">${esc(tail(one.path, width - 30))}</tspan></text>`).join('')
+    const isCut = files !== null && files.length >= 200
+    const sum = files === null || files.length === 0 ? null : sumLines(files)
+    // 清单占到哪里，剩下的位置画增删条形图；文件多时清单优先。
+    const top = LIST_FROM - 14 + (LIST_HEAD + shown.length + (files !== null && files.length > shown.length ? 1 : 0)) * LIST_STEP
+    const free = detail - 8 - top
+    const chart = sum === null ? ''
+      : sum.added + sum.removed > 0 ? linesSvg(sum.added, sum.removed, width, top, free)
+        : free < 24 ? '' : `<text class="q">${sum.binary > 0 ? '二进制文件不按行计算' : '没有增删任何一行'}</text>`
+    const isSplit = chart.includes('新增')
+    // 只有一个文件时条形图已经写了行数，不再重复。
+    const isSolo = files?.length === 1 && isSplit
+    const list = shown.map(one => {
+      const lines = isSolo ? null : one.lines
+      const used = lines === 'binary' ? 44 : signed(lines).length * 7 + 14
+      return `<text class="${one.code}">${CODES[one.code] ?? one.code}<tspan x="22">${esc(tail(one.path, width - 22 - (lines === null ? 8 : used)))}</tspan>${countText(lines, width)}</text>`
+    }).join('')
     const rest = files === null ? '没有读到这条提交的改动'
       : files.length === 0 ? '没有文件改动'
-        : files.length > shown.length ? `还有 ${files.length - shown.length}${files.length >= 200 ? '+' : ''} 个文件` : ''
-    const panel = `<g class="d" id="d${count}"><text class="s" y="22">${titleOf(cut(commit.subject || '（无说明）', width, 14))}</text><text class="q" y="42">${commit.hash.slice(0, 10)} · ${esc(cut(commit.author, 150, 12))}${files === null ? '' : ` · ${files.length} 个文件`}</text>${list}${rest === '' ? '' : `<text class="q" y="${64 + shown.length * 19}">${rest}</text>`}</g>`
+        : files.length > shown.length ? `还有 ${files.length - shown.length}${isCut ? '+' : ''} 个文件` : ''
+    const amount = files === null ? '' : ` · ${files.length}${isCut ? '+' : ''} 个文件${sum !== null && sum.binary > 0 ? `（${sum.binary === files.length ? '都是' : `${sum.binary} 个`}二进制）` : ''}`
+    // 画了分行的条形图就不必再写一遍合计；没读全的文件不冒充合计。
+    const total = sum === null || isCut || isSplit ? null : [sum.added, sum.removed] as [number, number]
+    const spare = width - 84 - amount.length * 9 - signed(total).length * 7
+    const panel = `<g class="info" id="d${count}"><text class="s">${titleOf(cut(commit.subject || '（无说明）', width, 14))}</text><text class="q">${commit.hash.slice(0, 10)} · ${esc(cut(commit.author, Math.max(48, Math.min(150, spare)), 12))}${amount}${countText(total, width)}</text>${list}${chart}${rest === '' ? '' : `<text class="q">${rest}</text>`}</g>`
     const rule = `svg:has(#r${count}:hover) #d${count},`
     const pin = `svg:has(#r${count}:focus) #d${count},`
-    const cost = part.length + panel.length + rule.length + pin.length
+    const cost = part.length + panel.length + rule.length + pin.length + dot.length
     if (size + cost > budget) break
     size += cost
     parts.push(part)
     details.push(panel)
     rules.push(rule)
     pins.push(pin)
+    if (isPlain) dots.set(color, (dots.get(color) ?? '') + dot)
     count += 1
   }
+  const points = [...dots].map(([color, d]) => `<path d="${d}" stroke="${color}" stroke-width="9.6"/>`).join('')
   const isLast = from + count >= total
   const list = count * ROW_PX + (isLast ? 0 : 30)
   const travel = Math.max(0, list - view)
@@ -205,20 +297,25 @@ export function reelSvg(
 html{height:${height + travel}px!important;margin:0!important;overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:none;scrollbar-width:none}
 body{margin:0!important;padding:0!important}
 svg.reel{display:block!important;position:fixed!important;top:0;left:0;width:${width}px!important;height:${height}px!important;max-width:none!important;max-height:none!important;user-select:none;font-family:system-ui,"Segoe UI","Microsoft YaHei",sans-serif}
-.s{font-size:14px;font-weight:500;fill:#1f1e1d}.q,.d text{font-size:12px}.q{fill:#73726c}.d .s{font-size:14px}.k{fill:#8a8982;font-weight:400}.f{fill:#3d3d3a;font-family:Consolas,monospace}
-.h{fill:#8a8a85;fill-opacity:0}.r{cursor:pointer;outline:none}.r:hover>.h{fill-opacity:.1}.r:focus>.h{fill:#D97757;fill-opacity:.14}
-.M,.T{fill:#a86b00}.A{fill:#2f8a4c}.D{fill:#c8412f}.R,.C{fill:#3d74d6}.d{user-select:text}
-@media(prefers-color-scheme:dark){.s{fill:#f0eee6}.k{fill:#94938b}.q{fill:#a3a29a}.f{fill:#d6d4ca}.M,.T{fill:#d9a441}.A{fill:#6cc088}.D{fill:#ec7a68}.R,.C{fill:#85aaf2}}
-.d{visibility:hidden;transition:visibility 0s .1s}
-svg:not(:has(.r:hover,.r:focus,.d:hover)) #d0{visibility:visible}
-${rules.join('')}.d:hover{visibility:visible}
-svg:has(.r:focus) .d{visibility:hidden!important}
+.s{font-size:14px;font-weight:500;fill:#1f1e1d}.q,.info text{font-size:12px}.q{fill:#73726c}.info .s{font-size:14px}.k{fill:#8a8982;font-weight:400}${Array.from({ length: most + LIST_HEAD + 1 }, (_, at) => `.info>text:nth-of-type(${at + 1}){transform:translateY(${LIST_FROM + at * LIST_STEP}px)}`).join('')}
+.info [x="22"]{fill:#3d3d3a;font-family:Consolas,monospace}
+/* 位置和大小写在这里而不是每一行里：省下的字符能多放几条提交 */
+.item text{transform:translateX(${left}px)}.item .n{transform:translateX(${width - 6}px)}
+.n{text-anchor:end;font-variant-numeric:tabular-nums}
+.info rect{height:8px;rx:4px}.u{x:${BAR_LEFT}px}.info rect:not([class]){x:${BAR_LEFT}px;width:${width - BAR_LEFT - BAR_RIGHT}px;fill:#8a8a85;fill-opacity:.2}
+.item rect{width:${width}px;height:${ROW_PX - 4}px;rx:8px;fill:#8a8a85;fill-opacity:0}.item{cursor:pointer;outline:none}.item:hover rect{fill-opacity:.1}.item:focus rect{fill:#D97757;fill-opacity:.14}
+.M,.T{fill:#a86b00}.A{fill:#2f8a4c}.D{fill:#c8412f}.R,.C{fill:#3d74d6}.info{user-select:text}
+@media(prefers-color-scheme:dark){.s{fill:#f0eee6}.k{fill:#94938b}.q{fill:#a3a29a}.info [x="22"]{fill:#d6d4ca}.M,.T{fill:#d9a441}.A{fill:#6cc088}.D{fill:#ec7a68}.R,.C{fill:#85aaf2}}
+.info{visibility:hidden;transition:visibility 0s .1s}
+svg:not(:has(.item:hover,.item:focus,.info:hover)) #d0{visibility:visible}
+${rules.join('')}.info:hover{visibility:visible}
+svg:has(.item:focus) .info{visibility:hidden!important}
 ${pins.join('')}#none{visibility:visible!important;transition:none}
 /* 打开时最上面几条依次浮现；这段是固定的，不影响滚动位置 */
-.r{animation:i .35s ease-out backwards}.l{animation:i .6s ease-out backwards}${Array.from({ length: 11 }, (_, at) => `#r${at + 1}{animation-delay:${(at + 1) * 35}ms}`).join('')}@keyframes i{0%{opacity:0}}@media(prefers-reduced-motion:reduce){.r,.l{animation:none}}
+.item{animation:i .35s ease-out backwards}.l{animation:i .6s ease-out backwards}${Array.from({ length: 11 }, (_, at) => `#r${at + 1}{animation-delay:${(at + 1) * 35}ms}`).join('')}@keyframes i{0%{opacity:0}}@media(prefers-reduced-motion:reduce){.item,.l{animation:none}}
 @supports(animation-timeline:scroll()){.p{animation:p linear both;animation-timeline:scroll(root)}.b{animation:b linear both;animation-timeline:scroll(root)}}
 @keyframes p{to{transform:translateY(-${travel}px)}}
 @keyframes b{to{transform:translateX(${(end - start).toFixed(1)}px)}}
-</style><clipPath id="k"><rect y="${HEAD_PX}" width="${width}" height="${view}"/></clipPath><linearGradient id="e" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset="${(8 / view).toFixed(4)}" stop-color="#fff"/><stop offset="${(1 - 20 / view).toFixed(4)}" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="m" maskUnits="userSpaceOnUse" x="0" y="${HEAD_PX}" width="${width}" height="${view}"><rect y="${HEAD_PX}" width="${width}" height="${view}" fill="url(#e)"/></mask><g clip-path="url(#k)" mask="url(#m)"><g class="p"><g transform="translate(0 ${HEAD_PX})"><g class="l" fill="none" stroke-linecap="round">${art}</g>${parts.join('')}${isLast ? '' : `<text class="q" x="${width / 2}" y="${list - 10}" text-anchor="middle">点下方「更早」继续</text>`}</g></g></g>${strip}<rect class="b" x="${(start - 6).toFixed(1)}" y="1.5" width="12" height="${OVERVIEW_PX - 3}" rx="5" fill="#D97757" fill-opacity=".16" stroke="#D97757" stroke-width="1.5"/><text class="q" y="${OVERVIEW_PX + 13}">${dateOf(map.oldestAt).slice(0, 10)}</text><text class="q" x="${width / 2}" y="${OVERVIEW_PX + 13}" text-anchor="middle">${map.isCut ? '最近 ' : ''}${map.count} 个提交</text><text class="q" x="${width}" y="${OVERVIEW_PX + 13}" text-anchor="end">${dateOf(map.newestAt).slice(0, 10)}</text><path d="M0 ${foot + .5}H${width}" stroke="#8a8a85" stroke-opacity=".35"/><g transform="translate(0 ${foot + 4})">${details.join('')}</g></svg>`
+</style><clipPath id="k"><rect y="${HEAD_PX}" width="${width}" height="${view}"/></clipPath><linearGradient id="e" x2="0" y2="1"><stop stop-color="#fff" stop-opacity="0"/><stop offset="${(8 / view).toFixed(4)}" stop-color="#fff"/><stop offset="${(1 - 20 / view).toFixed(4)}" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient><mask id="m" maskUnits="userSpaceOnUse" x="0" y="${HEAD_PX}" width="${width}" height="${view}"><rect y="${HEAD_PX}" width="${width}" height="${view}" fill="url(#e)"/></mask><g clip-path="url(#k)" mask="url(#m)"><g class="p"><g transform="translate(0 ${HEAD_PX})"><g class="l" fill="none" stroke-linecap="round">${art}${points}</g>${parts.join('')}${isLast ? '' : `<text class="q" x="${width / 2}" y="${list - 10}" text-anchor="middle">点下方「更早」继续</text>`}</g></g></g>${strip}<rect class="b" x="${(start - 6).toFixed(1)}" y="1.5" width="12" height="${OVERVIEW_PX - 3}" rx="5" fill="#D97757" fill-opacity=".16" stroke="#D97757" stroke-width="1.5"/><text class="q" y="${OVERVIEW_PX + 13}">${dateOf(map.oldestAt).slice(0, 10)}</text><text class="q" x="${width / 2}" y="${OVERVIEW_PX + 13}" text-anchor="middle">${map.isCut ? '最近 ' : ''}${map.count} 个提交</text><text class="q" x="${width}" y="${OVERVIEW_PX + 13}" text-anchor="end">${dateOf(map.newestAt).slice(0, 10)}</text><path d="M0 ${foot + .5}H${width}" stroke="#8a8a85" stroke-opacity=".35"/><g transform="translate(0 ${foot + 4})">${details.join('')}</g></svg>`
   return { source, count }
 }

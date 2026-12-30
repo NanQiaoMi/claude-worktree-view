@@ -18,12 +18,12 @@ import type { Limb } from './limbs'
 import { CELL, fitRows, HEAD_ROWS, miniGraph, miniTrees, treePad } from './mini'
 import type { Flow } from './mini'
 import type { FloatEvent, FloatProps, FloatRow } from './float'
-import { FILE_ROWS } from './live'
 import type { LiveFile, LiveProps } from './live'
 import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
 } from './overview'
-import { arrowSvg, eventSvg, LEGEND, METER, meterSvg } from './trim'
+import { GAP, LINE, ROW, SIDE_LINE, TITLE_ROW } from './space'
+import { arrowSvg, EVENT, eventSvg, LEGEND, METER, meterSvg } from './trim'
 import { CODES, dateOf, REEL_ROWS, reelHeight, reelSvg } from './reel'
 
 const PANE = { id: 'worktree-panel', title: '工作树', columns: 56 } as const
@@ -70,7 +70,7 @@ const tab = atom({ plugin: 'worktree-view', key: 'tab' } as const,
 const graph = atom({ plugin: 'worktree-view', key: 'graph' } as const,
   null as Graph | null, { shape: 'graph-1' })
 const openCommit = atom({ plugin: 'worktree-view', key: 'openCommit' } as const,
-  null as OpenCommit | null, { shape: 'openCommit-1' })
+  null as OpenCommit | null, { shape: 'openCommit-2' })
 const overview = atom({ plugin: 'worktree-view', key: 'overview' } as const,
   null as Overview | null, { shape: 'overview-1' })
 const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
@@ -272,9 +272,14 @@ async function loadFiles($: EngineInterface, root: string, commits: readonly Com
   const missing = commits.slice(from, from + REEL_ROWS).map(one => one.hash).filter(one => !filesOf.has(one))
   if (missing.length === 0) return
   if (filesOf.size > 4000) filesOf.clear()
-  const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 30_000 })
-  const found = await readManyFiles(run, root, missing).catch(() => new Map<string, CommitFile[]>())
-  for (const hash of missing) filesOf.set(hash, found.get(hash) ?? null)
+  const ask = (hashes: readonly string[], hasLines: boolean, timeoutMs: number) =>
+    readManyFiles(argv => $.process.run(argv, { timeoutMs }), root, hashes, hasLines)
+      .catch(() => new Map<string, CommitFile[]>())
+  const found = await ask(missing, true, 10_000)
+  // 数行数要比较文件内容，改动特别大时可能超时；这时至少保证文件清单读得到。
+  const left = missing.filter(one => !found.has(one))
+  const rest = await ask(left, false, 30_000)
+  for (const hash of missing) filesOf.set(hash, found.get(hash) ?? rest.get(hash) ?? null)
 }
 
 async function loadGraph($: EngineInterface, atLeast = PAGE, at?: number) {
@@ -595,7 +600,7 @@ function liveLine(
     }
     return (
       <Client key={key} module="./live.tsx" props={props} width="100%"
-        height={files.length > 0 ? (files.length + 1) * FILE_ROWS : undefined} />
+        height={most > 0 ? (files.length + 1) * ROW : undefined} />
     )
   }
   const { Text } = table
@@ -925,6 +930,11 @@ export const register: Register = on => {
       </Box>
     )
 
+    /** 说明文字的一行：高度固定、文字居中，各处行距就一样。终端本来就是一格一行。 */
+    const textRow = (inside: RenderElement) => isTerminal ? inside : (
+      <Box height={ROW} flexShrink={0} flexDirection="column" justifyContent="center">{inside}</Box>
+    )
+
     // 终端里除列表外约占 8 行，每条 2 行。
     panelRows = !isTerminal ? WINDOW_ROWS
       : Math.max(5, Math.min(MAX_PANEL_ROWS, Math.floor((e.props.scroll.bodyRows - 8) / 2)))
@@ -940,7 +950,7 @@ export const register: Register = on => {
         : { from: panelFrom(map.count), to: panelFrom(map.count) + panelRows }
       const edgeOf = (when: number) => isTerminal ? ago(when, clock) : dateOf(when).slice(0, 10)
       const caption = (
-        <Box justifyContent="space-between" gap="sm">
+        <Box justifyContent="space-between" gap={GAP.item}>
           <Text size="caption" dimColor tabular>{edgeOf(map.oldestAt)}</Text>
           <Text size="caption" dimColor tabular>
             {map.isCut ? '最近 ' : ''}{map.count} 个提交
@@ -1045,9 +1055,9 @@ export const register: Register = on => {
         return <Text size="caption" dimColor wrap="truncate-end">{commit.author}</Text>
       }
       return (
-        <Box gap="sm" alignItems="center">
+        <Box gap={GAP.item} alignItems="center">
           {shown.map(one => (
-            <Box flexShrink={0} gap={0.5} alignItems="center">
+            <Box flexShrink={0} gap={GAP.tight} alignItems="center">
               {one.tree !== undefined && lives.get(one.tree.path) != null
                 && <Text size="caption" color="claude">✻</Text>}
               <Text
@@ -1105,7 +1115,7 @@ export const register: Register = on => {
         return (
           <Box
             width={5}
-            height={isTerminal ? 1 : 0.3}
+            height={isTerminal ? 1 : LINE.bar}
             backgroundColor="promptBorder"
             justifyContent={color === 'inactive' ? 'flex-end' : 'flex-start'}
           >
@@ -1114,7 +1124,7 @@ export const register: Register = on => {
         )
       }
       return (
-        <Box alignItems="center" gap="xs" flexShrink={0}>
+        <Box alignItems="center" gap={GAP.tight} flexShrink={0}>
           <Text size="caption" tabular dimColor>↓{tree.behind}</Text>
           {drawing !== null ? (
             <drawing.Svg source={meterSvg(sizeOf(tree.behind), sizeOf(tree.ahead))}
@@ -1127,7 +1137,7 @@ export const register: Register = on => {
               props={{ behind: sizeOf(tree.behind), ahead: sizeOf(tree.ahead), isTerminal }}
             />
           ) : (
-            <Box alignItems="center" gap={0.2}>
+            <Box alignItems="center" gap={GAP.tight}>
               {bar(tree.behind, 'inactive')}
               {bar(tree.ahead, 'success')}
             </Box>
@@ -1147,8 +1157,8 @@ export const register: Register = on => {
       </Box>
     )
 
-    const fileRow = (change: Change) => (
-      <Box gap="sm">
+    const fileRow = (change: Change) => textRow(
+      <Box gap={GAP.item} alignItems="center">
         <Box width={2} flexShrink={0}>
           <Text size="caption" mono color={CHANGE_COLOR[change.kind]}>{CODES[change.code] ?? change.code}</Text>
         </Box>
@@ -1159,36 +1169,34 @@ export const register: Register = on => {
             {ago(change.at, clock)}
           </Text>
         </Box>
-      </Box>
+      </Box>,
     )
 
     const details = (tree: Tree) => (
-      <Box paddingTop="xs" gap="sm" alignItems="stretch">
+      <Box paddingTop={GAP.tight} gap={GAP.item} alignItems="stretch">
       {/* 左侧细线把展开的内容归到这个工作树名下。 */}
-      {drawing !== null && <Box width={0.2} flexShrink={0} backgroundColor="promptBorder" />}
-      <Box flexDirection="column" gap="xs" flexGrow={1} flexShrink={1} minWidth={0}>
-        <Box alignItems="center" justifyContent="space-between" gap="sm">
+      {drawing !== null && <Box width={SIDE_LINE} flexShrink={0} backgroundColor="promptBorder" />}
+      <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+        {textRow(<Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
           <Box flexShrink={1} minWidth={0}><Text size="caption" dimColor wrap="truncate-end">{syncText(tree)}</Text></Box>
           {tree.added + tree.removed > 0 && (
-            <Box flexShrink={0} gap="xs">
+            <Box flexShrink={0} gap={GAP.tight}>
               <Text size="caption" dimColor>共</Text>
               {tree.added > 0 && <Text size="caption" color="success" tabular>+{tree.added}</Text>}
               {tree.removed > 0 && <Text size="caption" color="error" tabular>−{tree.removed}</Text>}
             </Box>
           )}
-        </Box>
-        {tree.parent !== null && (
+        </Box>)}
+        {tree.parent !== null && textRow(
           <Text size="caption" dimColor wrap="truncate-end">
             从 {labelOf(trees.find(one => one.path === tree.parent) ?? tree)} 的提交上继续
-          </Text>
+          </Text>,
         )}
-        {tree.changes.length > 0 && (
-          <Box flexDirection="column">{tree.changes.slice(0, SHOWN_CHANGES).map(fileRow)}</Box>
+        {tree.changes.slice(0, SHOWN_CHANGES).map(fileRow)}
+        {tree.total > SHOWN_CHANGES && textRow(
+          <Text size="caption" dimColor tabular>还有 {tree.total - SHOWN_CHANGES} 个文件</Text>,
         )}
-        {tree.total > SHOWN_CHANGES && (
-          <Text size="caption" dimColor tabular>还有 {tree.total - SHOWN_CHANGES} 个文件</Text>
-        )}
-        <Box alignItems="center" justifyContent="space-between" gap="sm">
+        <Box alignItems="center" justifyContent="space-between" gap={GAP.item} paddingTop={GAP.tight}>
           <Box flexShrink={1} minWidth={0}>
             <Text size="caption" mono dimColor wrap="truncate-start">{tree.path}</Text>
           </Box>
@@ -1257,18 +1265,18 @@ export const register: Register = on => {
       if (now.status !== 'ready') return null
       const { base, baseAt, baseSubject } = now.snapshot
       return (
-        <Box key="trunk" gap="sm" alignItems="stretch" overflow="hidden">
+        <Box key="trunk" gap={GAP.item} alignItems="stretch" overflow="hidden">
           {branchArt(limb, null, 0)}
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}
-            paddingBottom={isTerminal ? 1 : 'md'}>
-            <Box alignItems="center" gap="sm">
+            paddingBottom={isTerminal ? 1 : GAP.block}>
+            <Box alignItems="center" gap={GAP.item}>
               <Text weight="semibold" wrap="truncate-end">{base}</Text>
               <Box flexShrink={0}><Text size="caption" dimColor>主分支</Text></Box>
               {strut(LIMB_NODE * 2)}
             </Box>
-            <Text size="caption" dimColor wrap="truncate-end">
+            {textRow(<Text size="caption" dimColor wrap="truncate-end">
               {[ago(baseAt, clock), baseSubject].filter(Boolean).join(' · ')}
-            </Text>
+            </Text>)}
           </Box>
         </Box>
       )
@@ -1286,14 +1294,14 @@ export const register: Register = on => {
         tree.isLocked ? '已锁定' : '',
       ].filter(Boolean).join(' · ')
       return (
-        <Box key={tree.path} gap="sm" alignItems="stretch" overflow="hidden">
+        <Box key={tree.path} gap={GAP.item} alignItems="stretch" overflow="hidden">
           {branchArt(limb, live, order)}
           <Box
             flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}
-            paddingBottom={isTerminal ? (isLast ? 0 : 1) : isLast ? 'lg' : 'md'}
+            paddingBottom={isTerminal ? (isLast ? 0 : 1) : GAP.block}
           >
-            <Box alignItems="center" justifyContent="space-between" gap="sm">
-              <Box alignItems="center" gap="sm" flexShrink={1} minWidth={0}>
+            <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
+              <Box alignItems="center" gap={GAP.item} flexShrink={1} minWidth={0}>
                 <Text weight="semibold" wrap="truncate-end"
                   color={live !== null ? 'claude' : tree.branch === null ? 'warning' : undefined}>
                   {labelOf(tree)}
@@ -1315,23 +1323,21 @@ export const register: Register = on => {
                   onPress={() => update($, expanded, was => was === tree.path ? null : tree.path)}
                 >
                   {drawing !== null && e.surface === 'desktop' ? (
-                    <Box padding="xs">
+                    <Box padding={GAP.tight}>
                       <drawing.Svg source={arrowSvg(isExpanded)} alt={isExpanded ? '收起' : '详情'} width={16} height={16} />
                     </Box>
                   ) : undefined}
                 </Button>
               </Box>
             </Box>
-            <Box flexDirection="column" gap={isTerminal ? 0 : 0.2}>
             {live !== null && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, isTerminal ? 0 : 3, isTight)}
-            <Text size="caption" dimColor wrap="truncate-end">
+            {textRow(<Text size="caption" dimColor wrap="truncate-end">
               {[ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')}
-            </Text>
-            <Box alignItems="center" justifyContent="space-between" gap="sm">
+            </Text>)}
+            {textRow(<Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
               <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - limb.depth * 3 - 30)}</Box>
               {meter(tree)}
-            </Box>
-            </Box>
+            </Box>)}
             {isExpanded && details(tree)}
           </Box>
         </Box>
@@ -1342,12 +1348,12 @@ export const register: Register = on => {
       .filter(one => trees.length > 0 && (one.kind === 'removed' || lives.has(one.tree)))
       .slice(0, SHOWN_ACTIVITY)
     const eventRow = (one: Activity, at: number) => (
-      <Box key={`event:${one.at}:${one.kind}:${one.tree}`} gap="sm" alignItems="center">
+      <Box key={`event:${one.at}:${one.kind}:${one.tree}`} gap={GAP.item} alignItems="center">
         {drawing !== null && (
-          <Box flexShrink={0}><drawing.Svg alt="" width={12} height={22}
+          <Box flexShrink={0}><drawing.Svg alt="" width={EVENT.width} height={EVENT.height}
             source={eventSvg(one.kind, one.at, at === 0, at === recent.length - 1, clock - one.at < NEW_MS)} /></Box>
         )}
-        <Box width={4} flexShrink={0}>
+        <Box flexShrink={0}>
           <Text size="caption" color={ACTIVITY_LOOK[one.kind].color}>
             {ACTIVITY_LOOK[one.kind].word}
           </Text>
@@ -1367,8 +1373,8 @@ export const register: Register = on => {
     const commitDetail = (commit: Commit, most: number) => {
       const files = opened?.files ?? []
       return (
-        <Box flexDirection="column" paddingBottom={isTerminal ? 0 : 'sm'}>
-          <Box alignItems="center" justifyContent="space-between" gap="sm">
+        <Box flexDirection="column" paddingBottom={isTerminal ? 0 : GAP.item}>
+          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
             <Box flexShrink={1} minWidth={0}><Text size="caption" dimColor wrap="truncate-end">
               {commit.hash.slice(0, 10)} · {commit.author}
               {commit.parents.length > 1 ? ' · 合并提交' : ''}
@@ -1384,18 +1390,18 @@ export const register: Register = on => {
               {opened?.problem ?? (opened?.files === null ? '正在读取改动…' : '没有文件改动')}
             </Text>
           )}
-          {files.slice(0, most).map(one => (
-            <Box gap="sm">
+          {files.slice(0, most).map(one => textRow(
+            <Box gap={GAP.item} alignItems="center">
               <Box width={2} flexShrink={0}>
                 <Text size="caption" mono color={FILE_COLOR[one.code] ?? 'warning'}>{CODES[one.code] ?? one.code}</Text>
               </Box>
               {fileName(one.path)}
-            </Box>
+            </Box>,
           ))}
-          {files.length > most && (
+          {files.length > most && textRow(
             <Text size="caption" dimColor tabular>
               还有 {files.length - most}{files.length >= 200 ? '+' : ''} 个文件
-            </Text>
+            </Text>,
           )}
           {isTerminal && <Text> </Text>}
         </Box>
@@ -1409,7 +1415,7 @@ export const register: Register = on => {
       const isOpen = opened?.hash === commit.hash
       const head = (
         <Box flexDirection="column" width="100%">
-          <Box gap="sm" alignItems="center">
+          <Box gap={GAP.item} alignItems="center">
             <Box flexGrow={1} flexShrink={1} minWidth={0}>
               <Text weight="medium" wrap="truncate-end" color={isOpen ? 'claude' : undefined}>
                 {commit.subject || '（无说明）'}
@@ -1432,7 +1438,7 @@ export const register: Register = on => {
       const press = () => toggleCommit($, root, commit.hash)
 
       return (
-        <Box key={commit.hash} gap="sm" alignItems="stretch" overflow="hidden" flexShrink={0}
+        <Box key={commit.hash} gap={GAP.item} alignItems="stretch" overflow="hidden" flexShrink={0}
           height={isWindow ? WINDOW_STEP : undefined}>
           {drawing === null ? (
             <Box flexDirection="column" position="relative" overflow="hidden"
@@ -1450,7 +1456,7 @@ export const register: Register = on => {
                 {head}
               </Button>
             ) : (
-              <Box alignItems="center" gap="sm">
+              <Box alignItems="center" gap={GAP.item}>
                 <Box flexGrow={1} flexShrink={1} minWidth={0}>{head}</Box>
                 <Button key={`commit:${commit.hash}`} plain dimColor
                   label={isOpen ? '收起' : '详情'} onPress={press} />
@@ -1491,7 +1497,7 @@ export const register: Register = on => {
       const busyLive = busy === undefined ? null : lives.get(busy.path) ?? null
       if (reel === null || drawing === null || e.surface !== 'desktop') return null
       return (
-        <Box flexDirection="column" gap="sm">
+        <Box flexDirection="column" gap={GAP.item}>
           <Box position="relative" overflow="hidden" alignSelf="flex-start">
             <drawing.Svg source={reel.source} isInteractive width={reel.width} height={reel.height}
               alt={`提交图，第 ${reel.from + 1} 到 ${reel.from + reel.count} 条，滚轮滚动`} />
@@ -1501,12 +1507,12 @@ export const register: Register = on => {
                 source={rippleSvg(reel.map, reel.width, liveTrees.map(one => one.head))}
                 alt={liveTrees.length > 0 ? `正在修改：${liveTrees.map(labelOf).join('、')}` : '没有正在修改的工作树'} />
             </Box>
-            <Box position="absolute" top={0} left={0} right={0} height={4.2} overflow="hidden">
+            <Box position="absolute" top={0} left={0} right={0} height={OVERVIEW_PX / 20} overflow="hidden">
               <Client key="scrub" module="./scrub.tsx" props={{ width: reel.width, isLazy: true }}
-                width="100%" height={4.2} />
+                width="100%" height={OVERVIEW_PX / 20} />
             </Box>
           </Box>
-          <Box alignItems="center" justifyContent="space-between" gap="sm">
+          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
             <Box flexGrow={1} flexShrink={1} minWidth={0} overflow="hidden">
               {/* 有人在改时这里换成实时信息，不另占一行，图的高度才不会变。 */}
               {busy !== undefined && busyLive !== null ? liveLine(table, e.surface, 'reel-live', {
@@ -1516,7 +1522,7 @@ export const register: Register = on => {
                 {e.props.bodyColumns >= 50 ? ' · 指向看改动，点击固定' : ''}
               </Text>}
             </Box>
-            <Box gap="xs" flexShrink={0}>
+            <Box gap={GAP.tight} flexShrink={0}>
               {reel.from > 0 && (
                 <Button key="newest" dimColor label="最新" onPress={() => moveGraph($, 0, panelRows)} />
               )}
@@ -1547,7 +1553,7 @@ export const register: Register = on => {
       const chosen = isWindow ? commits[pickedAt] : undefined
       const missing = Math.min(panelRows, Math.max(0, total - from)) - shown.length
       return (
-        <Box flexDirection="column" gap="sm">
+        <Box flexDirection="column" gap={GAP.item}>
           <Box position="relative" overflow="hidden" flexDirection="column"
             height={isWindow ? panelRows * WINDOW_STEP : undefined}>
             <Box flexDirection="column" paddingLeft={isWindow ? 1 : 0} paddingRight={isWindow ? 2 : 0}>
@@ -1572,12 +1578,12 @@ export const register: Register = on => {
           {history?.problem != null && (
             <Text size="caption" color="error">{history.problem}</Text>
           )}
-          <Box alignItems="center" justifyContent="space-between" gap="sm">
+          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
             <Text size="caption" dimColor tabular>
               {shown.length === 0 ? '正在读取提交…'
                 : `第 ${from + 1}–${from + shown.length} 条，共 ${total} 条`}
             </Text>
-            <Box gap="xs">
+            <Box gap={GAP.tight}>
               {from > 0 && (
                 <Button key="newest" dimColor label="最新" onPress={() => moveGraph($, 0, panelRows)} />
               )}
@@ -1595,8 +1601,8 @@ export const register: Register = on => {
             </Box>
           </Box>
           {chosen !== undefined && (
-            <Box flexDirection="column" gap="xs">
-              <Box width="100%" height={0.06} backgroundColor="promptBorder" />
+            <Box flexDirection="column" gap={GAP.tight}>
+              <Box width="100%" height={LINE.thin} backgroundColor="promptBorder" />
               <Text weight="medium" wrap="truncate-end">{chosen.subject || '（无说明）'}</Text>
               {commitDetail(chosen, WINDOW_FILES)}
             </Box>
@@ -1622,7 +1628,7 @@ export const register: Register = on => {
       }
       return (
         <Button key={key} plain label={label} onPress={() => { void press() }}>
-          <Box padding="xs">
+          <Box padding={GAP.tight}>
             <drawing.Svg
               source={`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#8A8A85" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="${path}"/></svg>`}
               alt={label} width={16} height={16}
@@ -1643,15 +1649,14 @@ export const register: Register = on => {
       }
       // 下划线放在按钮外面：悬停时的圆角底色只包住文字，不会和它叠在一起。
       return (
-        <Box flexDirection="column" flexShrink={0}>
+        <Box flexDirection="column" gap={GAP.tight} flexShrink={0}>
           <Button key={`tab-${page}`} plain label={label} onPress={() => showTab($, page)}>
-            <Box gap="xs" alignItems="flex-end" paddingX={1} height={1.5}>
+            <Box gap={GAP.tight} alignItems="flex-end" paddingX={GAP.item} height={TITLE_ROW}>
               <Text weight={isOn ? 'semibold' : 'regular'} dimColor={!isOn}>{label}</Text>
-              {count !== null && <Box paddingBottom={0.05}><Text size="caption" dimColor tabular>{count}</Text></Box>}
+              {count !== null && <Box paddingBottom={LINE.thin}><Text size="caption" dimColor tabular>{count}</Text></Box>}
             </Box>
           </Button>
-          <Box height={0.2} />
-          <Box width="100%" height={0.12} overflow="hidden">
+          <Box width="100%" height={LINE.bold} overflow="hidden">
             <Client key={`line-${page}`} module="./underline.tsx" width="100%" height={1}
               props={{ isOn, side: page === 'trees' ? 'right' : 'left' }} />
           </Box>
@@ -1660,8 +1665,8 @@ export const register: Register = on => {
     }
 
     const header = (
-      <Box flexDirection="column" gap="sm">
-        <Box alignItems="center" justifyContent="space-between" gap="sm">
+      <Box flexDirection="column" gap={GAP.item}>
+        <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
           <Box flexShrink={1} minWidth={0}>
             {choices.length > 0 ? (
               <Select
@@ -1677,7 +1682,7 @@ export const register: Register = on => {
               <Text size="heading" weight="semibold" wrap="truncate-end">{name}</Text>
             )}
           </Box>
-          <Box gap="xs" flexShrink={0} alignItems="center">
+          <Box gap={GAP.tight} flexShrink={0} alignItems="center">
             {canRemove && tool('remove', '移除', 'M3 8H13', () => removeRepo($, picked))}
             {now.status !== 'empty' && tool('add', isAdding ? '取消' : '添加仓库',
               isAdding ? 'M4 4L12 12M12 4L4 12' : 'M8 3V13M3 8H13',
@@ -1688,35 +1693,35 @@ export const register: Register = on => {
         {isAdding && now.status !== 'empty' && addField}
         {now.status === 'ready' && (
           <Box flexDirection="column">
-            <Box alignItems={isWindow ? 'flex-start' : 'center'} justifyContent="space-between" gap="sm">
-              <Box gap="xs" flexShrink={0}>
+            <Box alignItems={isWindow ? 'flex-start' : 'center'} justifyContent="space-between" gap={GAP.item}>
+              <Box gap={GAP.tight} flexShrink={0}>
                 {tabButton('trees', '工作树', trees.length)}
                 {tabButton('graph', '提交图', map?.root === now.snapshot.root ? map.count : null)}
               </Box>
-              <Box flexShrink={1} minWidth={0} height={isWindow ? 1.5 : undefined} alignItems="flex-end"
-                paddingBottom={isWindow ? 0.05 : 0}>
+              <Box flexShrink={1} minWidth={0} height={isWindow ? TITLE_ROW : undefined} alignItems="flex-end"
+                paddingBottom={isWindow ? LINE.thin : 0}>
                 {hot > 0 && isWindow && pulse(table, e.surface, 'summary-pulse', 'caption')}
                 {summary}
               </Box>
             </Box>
-            {!isTerminal && <Box width="100%" height={0.06} backgroundColor="promptBorder" />}
+            {!isTerminal && <Box width="100%" height={LINE.thin} backgroundColor="promptBorder" />}
           </Box>
         )}
       </Box>
     )
 
     return (
-      <Box flexDirection="column" gap="md">
+      <Box flexDirection="column" gap={GAP.block}>
         {header}
         {now.status === 'loading' && <Text dimColor>正在读取工作树…</Text>}
         {now.status === 'empty' && (
-          <Box flexDirection="column" gap="sm">
+          <Box flexDirection="column" gap={GAP.item}>
             <Text dimColor>当前会话不在 Git 仓库里。添加一个仓库就能查看它的工作树。</Text>
             {addField}
           </Box>
         )}
         {now.status === 'error' && (
-          <Box flexDirection="column" gap="xs">
+          <Box flexDirection="column" gap={GAP.tight}>
             <Text color="error">读取失败</Text>
             <Text size="caption" dimColor>{now.message}</Text>
           </Box>
@@ -1726,9 +1731,9 @@ export const register: Register = on => {
         {openTab === 'trees' && trees.length > 0 && (
           <Box flexDirection="column">{arrange(trees, now.status === 'ready' ? now.snapshot.base : null).map(row)}
             {!isTerminal && (
-              <Box flexWrap="wrap" columnGap="md" rowGap="xs" alignItems="center">
+              <Box flexWrap="wrap" columnGap={GAP.block} rowGap={GAP.tight} alignItems="center">
                 {LEGEND.map(one => (
-                  <Box key={one.text} gap="xs" alignItems="center" flexShrink={0}>
+                  <Box key={one.text} gap={GAP.tight} alignItems="center" flexShrink={0}>
                     {drawing !== null && <drawing.Svg source={one.source} alt="" width={18} height={14} />}
                     <Text size="caption" dimColor>{one.text}</Text>
                   </Box>
@@ -1739,7 +1744,7 @@ export const register: Register = on => {
           </Box>
         )}
         {openTab === 'trees' && recent.length > 0 && (
-          <Box flexDirection="column" gap="xs">
+          <Box flexDirection="column" gap={GAP.tight}>
             <Text size="caption" weight="semibold" dimColor>最近活动</Text>
             <Box flexDirection="column">{recent.map(eventRow)}</Box>
           </Box>

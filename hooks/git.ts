@@ -2,7 +2,7 @@ import type { Activity, Change, Snapshot, Tree } from '../types'
 
 export type Run = (
   argv: readonly string[],
-) => Promise<{ exitCode: number; stdout: string; stderr: string }>
+) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
 
 /** 路径的修改时间；目录取其直接内容里最新的一个，读不到为 0。 */
 export type ModifiedAt = (path: string, isDirectory: boolean) => Promise<number>
