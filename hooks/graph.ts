@@ -71,23 +71,36 @@ export async function readSignature(run: Run, root: string, heads: readonly stri
 /** 某个提交改动的文件；合并提交与它的第一个父提交比较。 */
 export async function readFiles(run: Run, root: string, hash: string): Promise<CommitFile[]> {
   const ran = await run(git(
-    root, 'show', '--format=', '--name-status', '-z', '--no-ext-diff', '--no-textconv',
+    root, 'show', '--format=', '--raw', '-z', '--no-ext-diff', '--no-textconv',
     '--diff-merges=first-parent', hash, '--',
   ))
   if (ran.exitCode !== 0) throw new Error(firstLine(ran.stderr))
-  return parseStatus(ran.stdout)
+  return parseFiles(ran.stdout)
 }
 
-function parseStatus(text: string): CommitFile[] {
+/** 读 `--raw -z` 的文件清单；后面跟着 `--numstat` 时，把行数配到对应的文件上。 */
+export function parseFiles(text: string): CommitFile[] {
   const parts = text.split('\0').map(one => one.replace(/^\n/, '')).filter(Boolean)
-  const files: CommitFile[] = []
-  for (let i = 0; i < parts.length && files.length < MAX_FILES; i += 1) {
-    const code = (parts[i] ?? '').charAt(0)
-    // 重命名和复制后面跟两个路径，取新路径。
-    i += code === 'R' || code === 'C' ? 2 : 1
-    files.push({ code, path: parts[i] ?? '' })
+  const files = new Map<string, CommitFile>()
+  for (let i = 0; i < parts.length; i += 1) {
+    const part = parts[i] ?? ''
+    if (part.startsWith(':')) {
+      const code = part.slice(part.lastIndexOf(' ') + 1).charAt(0)
+      // 重命名和复制后面跟两个路径，取新路径。
+      i += code === 'R' || code === 'C' ? 2 : 1
+      const path = parts[i]
+      if (path !== undefined && files.size < MAX_FILES) files.set(path, { code, path, lines: null })
+      continue
+    }
+    const found = /^(\d+|-)\t(\d+|-)\t([^]*)$/.exec(part)
+    if (found === null) continue
+    const [, added = '', removed = '', own = ''] = found
+    // 重命名时这里没有路径，旧、新路径在后面两段。
+    if (own === '') i += 2
+    const file = files.get(own === '' ? parts[i] ?? '' : own)
+    if (file !== undefined) file.lines = added === '-' ? 'binary' : [Number(added), Number(removed)]
   }
-  return files
+  return [...files.values()]
 }
 
 export type Line = { lane: number; tint: number }
@@ -274,20 +287,23 @@ export function belowCells(row: GraphRow, lanes: number): Cell[] {
   return cells
 }
 
-/** 一次读出多条提交各改了哪些文件；合并提交与第一个父提交比。 */
+/** 一次读出多条提交各改了哪些文件、各增删几行；合并提交与第一个父提交比。 */
 export async function readManyFiles(
-  run: Run, root: string, hashes: readonly string[],
+  run: Run, root: string, hashes: readonly string[], hasLines = true,
 ): Promise<Map<string, CommitFile[]>> {
   const found = new Map<string, CommitFile[]>()
   if (hashes.length === 0) return found
   const ran = await run(git(
-    root, 'log', '--no-walk=unsorted', '-z', '--name-status', '--no-ext-diff', '--no-textconv',
+    root, 'log', '--no-walk=unsorted', '-z', '--raw', ...(hasLines ? ['--numstat'] : []), '--no-ext-diff', '--no-textconv',
     '--diff-merges=first-parent', '--format=%x1e%H%x1f', ...hashes, '--',
   ))
   if (ran.exitCode !== 0) return found
-  for (const record of ran.stdout.split('\x1e').slice(1)) {
+  const records = ran.stdout.split('\x1e').slice(1)
+  // 输出太长被截断时，最后一条不完整，当作没有读到。
+  if (ran.isStdoutTruncated) records.pop()
+  for (const record of records) {
     const at = record.indexOf(FIELD)
-    if (at > 0) found.set(record.slice(0, at), parseStatus(record.slice(at + 1)))
+    if (at > 0) found.set(record.slice(0, at), parseFiles(record.slice(at + 1)))
   }
   return found
 }

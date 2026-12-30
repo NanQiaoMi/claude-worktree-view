@@ -73,7 +73,12 @@ export type Commit = {
   subject: string
 }
 
-export type CommitFile = { code: string; path: string }
+export type CommitFile = {
+  code: string
+  path: string
+  /** 增、删的行数；二进制文件没有行数，null 表示没有读到 */
+  lines: [added: number, removed: number] | 'binary' | null
+}
 
 export type Graph = {
   root: string
@@ -105,6 +110,8 @@ export type Overview = {
   heads: Record<string, { row: number; lane: number; tint: number }>
   newestAt: number
   oldestAt: number
+  /** 提交密度，从新到旧等分成若干段，0 到 1；提交太少时为空 */
+  pace: number[]
 }
 
 /** 展开的提交；files 为 null 表示还在读 */
