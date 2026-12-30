@@ -2,12 +2,13 @@ import { atom, read, update } from 'claude-code'
 import type { ElementTable, RenderElement, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import type {
-  Activity, Change, Commit, CommitFile, Graph, OpenCommit, Overview, Snapshot, Touch, Tree, View,
+  Activity, Change, Commit, CommitFile, Graph, Moves, OpenCommit, Overview, Snapshot, Touch, Tree, View,
 } from '../types'
 import {
   addActivity, baseName, collect, compareSnapshots, labelOf, listTrees, normalize, samePath, treeOf,
 } from './git'
 import type { Cache } from './git'
+import { advanceMoves, arrangeWithGone, MOVE_WAITS, NO_MOVES, noteMoves } from './change'
 import {
   belowCells, GRAPH_PX, graphWidth, lanesOf, layout, NODE_Y, PAGE, ROW_PX, readFiles, readLog, readManyFiles,
   readSignature, rowCells, rowSvg, tintOf,
@@ -22,6 +23,8 @@ import type { LiveFile, LiveProps } from './live'
 import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
 } from './overview'
+import { SHIFT_ROWS } from './shift'
+import type { ShiftProps } from './shift'
 import { GAP, LINE, ROW, SIDE_LINE, TITLE_ROW } from './space'
 import { arrowSvg, EVENT, eventSvg, LEGEND, METER, meterSvg } from './trim'
 import type { Reach } from './trim'
@@ -68,6 +71,8 @@ const touches = atom({ plugin: 'worktree-view', key: 'touches' } as const,
   {} as Record<string, Touch>, { shape: 'touches-1' })
 const activity = atom({ plugin: 'worktree-view', key: 'activity' } as const,
   [] as Activity[], { shape: 'activity-1' })
+const moves = atom({ plugin: 'worktree-view', key: 'moves' } as const,
+  NO_MOVES, { shape: 'moves-1' })
 const tab = atom({ plugin: 'worktree-view', key: 'tab' } as const,
   'trees' as 'trees' | 'graph', { shape: 'tab-1' })
 const graph = atom({ plugin: 'worktree-view', key: 'graph' } as const,
@@ -249,9 +254,28 @@ async function refreshOnce($: EngineInterface) {
     const fresh = compareSnapshots(shown.snapshot, next.snapshot, now)
     countBurst(shown.snapshot, next.snapshot, now)
     if (fresh.length > 0) await update($, activity, list => addActivity(list, fresh))
+    // 先记下再换内容，移除的那一行才不会先消失一下。
+    if (fresh.some(one => one.kind === 'added' || one.kind === 'removed')) {
+      await update($, moves, had => noteMoves(advanceMoves(had, now), shown.snapshot, next.snapshot, now))
+      void settleMoves($).catch(() => undefined)
+    }
   }
   // 内容没变就不写，避免面板无谓重绘。
   if (JSON.stringify(next) !== JSON.stringify(shown)) await update($, view, () => next)
+}
+
+/** 动画播完后收掉移除的行，把新增的行换回平常的样子。 */
+async function settleMoves($: EngineInterface) {
+  for (const ms of MOVE_WAITS) {
+    await $.clock.sleep(ms)
+    await tidyMoves($)
+  }
+}
+
+async function tidyMoves($: EngineInterface) {
+  const [had, now] = await Promise.all([read($, moves), $.clock.now()])
+  // 没有变化就不写，避免多画一次。
+  if (advanceMoves(had, now) !== had) await update($, moves, one => advanceMoves(one, now))
 }
 
 async function refresh($: EngineInterface) {
@@ -264,6 +288,8 @@ async function refresh($: EngineInterface) {
     do {
       isStale = false
       await refreshOnce($)
+      // 插件中途重载时等待会断掉，这里补上。
+      await tidyMoves($)
       await loadGraph($)
       await loadOverview($)
     } while (isStale)
@@ -915,11 +941,11 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
     const { Client } = $.ui.resolve(e) as ElementTable<'desktop'>
     const [now, openPath, saved, others, picked, isAdding, marks, events, clock,
-      openTab, history, opened, map, at, isPicking] = await Promise.all([
+      openTab, history, opened, map, at, isPicking, shifts] = await Promise.all([
       read($, view), read($, expanded), read($, repos), read($, known),
       read($, selected), read($, adding), read($, touches), read($, activity), $.clock.now(),
       read($, tab), read($, graph), read($, openCommit),
-      read($, overview), read($, offsets), read($, picking),
+      read($, overview), read($, offsets), read($, picking), read($, moves),
     ])
     const isTerminal = e.surface === 'terminal'
     const trees = now.status === 'ready' ? now.snapshot.trees : []
@@ -1009,14 +1035,12 @@ export const register: Register = on => {
       </Text>
     )
 
-    const chips = (tree: Tree, room: number) => {
-      if (tree.isMissing) return <Text size="caption" color="error">目录已丢失</Text>
-      if (tree.problem !== null) {
-        return <Text size="caption" color="error" wrap="truncate-end">{tree.problem}</Text>
-      }
-      if (tree.total === 0) return <Text size="caption" color="success">✓ 干净</Text>
+    const chipsOf = (tree: Tree, room: number): ShiftProps['chips'] => {
+      if (tree.isMissing) return [{ text: '目录已丢失', color: 'error' }]
+      if (tree.problem !== null) return [{ text: tree.problem, color: 'error' }]
+      if (tree.total === 0) return [{ text: '✓ 干净', color: 'success' }]
       const { conflict, staged, edited, untracked } = tree.counts
-      const all: { text: string; color?: 'error' | 'success' | 'warning' }[] = [
+      const all: ShiftProps['chips'] = [
         ...(conflict > 0 ? [{ text: `冲突 ${conflict}`, color: 'error' as const }] : []),
         ...(staged > 0 ? [{ text: `暂存 ${staged}`, color: 'success' as const }] : []),
         ...(edited > 0 ? [{ text: `修改 ${edited}`, color: 'warning' as const }] : []),
@@ -1029,16 +1053,17 @@ export const register: Register = on => {
         if (tree.added > 0) all.push({ text: `+${tree.added}`, color: 'success' })
         if (tree.removed > 0) all.push({ text: `−${tree.removed}`, color: 'error' })
       }
-      return (
-        <Text size="caption" tabular wrap="truncate-end">
-          {all.map((one, at) => (
-            <Text color={one.color} dimColor={one.color === undefined}>
-              {at > 0 ? '  ' : ''}{one.text}
-            </Text>
-          ))}
-        </Text>
-      )
+      return all
     }
+    const chips = (tree: Tree, room: number) => (
+      <Text size="caption" tabular wrap="truncate-end">
+        {chipsOf(tree, room).map((one, at) => (
+          <Text color={one.color} dimColor={one.color === undefined}>
+            {at > 0 ? '  ' : ''}{one.text}
+          </Text>
+        ))}
+      </Text>
+    )
 
     const labelsOf = (commit: Commit) => {
       const here = trees.filter(one => one.head === commit.hash)
@@ -1196,7 +1221,7 @@ export const register: Register = on => {
       <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
         {/* 桌面端各行依次淡入，其他界面直接显示。 */}
         {e.surface === 'desktop' ? (
-          <Client key={`unfold:${tree.path}`} module="./unfold.tsx" props={{ rows }} width="100%" height={rows.length * ROW} />
+          <Client key={`unfold:${tree.path}`} module="./unfold.tsx" props={{ rows, isCut: tree.total > SHOWN_CHANGES }} width="100%" />
         ) : rows.map(one => textRow(drawRow($.ui.resolve(e) as ElementTable<'desktop'>, one)))}
         <Box alignItems="center" justifyContent="space-between" gap={GAP.item} paddingTop={GAP.tight}>
           <Box flexShrink={1} minWidth={0}>
@@ -1218,7 +1243,14 @@ export const register: Register = on => {
 
     /** 左侧的枝干。图形比行高长，由所在的行裁到正好，因此折行或展开时线都不会断。 */
     const isGrowing = isEntering('limbs', openTab === 'trees' && now.status === 'ready' ? now.snapshot.root : '', clock)
-    const branchArt = (limb: Limb, live: Live | null, order: number) => {
+    // 只有桌面端能播放，且刚打开这一页时整棵树都在长，不再单独播。
+    const isShifting = e.surface === 'desktop' && !isGrowing
+    const gone = isShifting ? shifts.gone : []
+    const goneOf = (path: string) => gone.some(one => one.tree.path === path)
+      && !trees.some(one => one.path === path)
+    const cameStep = (path: string) => isShifting
+      ? shifts.came.find(one => one.path === path)?.step ?? null : null
+    const branchArt = (limb: Limb, live: Live | null, order: number, shift: 'in' | 'out' | null = null) => {
       const { tree } = limb
       if (drawing === null) {
         const { first, rest } = limbCells(limb, tree === null || tree.isMain ? '◆' : '●')
@@ -1240,11 +1272,13 @@ export const register: Register = on => {
         )
       }
       const width = limbWidth(limb.depth)
+      // 移除的一行要能收起来，高度只由右边的文字决定。
+      const strutHeight = shift === 'out' ? 1 : LIMB_NODE * 2
       return (
         <Box flexShrink={0} position="relative" overflow="hidden">
           <drawing.Svg
-            source={`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${LIMB_NODE * 2}"/>`}
-            alt="间隔" width={width} height={LIMB_NODE * 2}
+            source={`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${strutHeight}"/>`}
+            alt="间隔" width={width} height={strutHeight}
           />
           <Box position="absolute" top={0} left={0}>
             <drawing.Svg
@@ -1253,6 +1287,7 @@ export const register: Register = on => {
                 order: isGrowing ? Math.min(order, 8) : null,
                 isNew: tree !== null && events.some(one =>
                   one.kind === 'commit' && one.tree === tree.path && clock - one.at < NEW_MS),
+                shift,
                 health: tree !== null && toneOf(tree) === 'error' ? 'bad' : 'good',
               })}
               alt={limb.depth === 0 ? '主干' : `第 ${limb.depth} 级分支`}
@@ -1285,9 +1320,24 @@ export const register: Register = on => {
       )
     }
 
+    const noteOf = (tree: Tree) => [ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')
+
+    /** 刚移除的一行：文字变淡、枝条缩回主干，再收起来。 */
+    const goneRow = (limb: Limb, tree: Tree) => (
+      <Box key={`gone:${tree.path}`} gap={GAP.item} alignItems="stretch" overflow="hidden">
+        {branchArt(limb, null, 0, 'out')}
+        <Box flexGrow={1} flexShrink={1} minWidth={0}>
+          <Client key={`out:${tree.path}`} module="./shift.tsx" width="100%"
+            props={{ kind: 'out', title: labelOf(tree), note: noteOf(tree), chips: chipsOf(tree, 0) }} />
+        </Box>
+      </Box>
+    )
+
     const row = (limb: Limb, order: number) => {
       const { tree, isLast } = limb
       if (tree === null) return trunkRow(limb)
+      if (goneOf(tree.path)) return goneRow(limb, tree)
+      const step = cameStep(tree.path)
       const isExpanded = openPath === tree.path
       const live = lives.get(tree.path) ?? null
       // 地方窄时先保住分支名，再放标签。
@@ -1298,7 +1348,14 @@ export const register: Register = on => {
       ].filter(Boolean).join(' · ')
       return (
         <Box key={tree.path} gap={GAP.item} alignItems="stretch" overflow="hidden">
-          {branchArt(limb, live, order)}
+          {branchArt(limb, live, order, step !== null && step < 2 && live === null ? 'in' : null)}
+          {step === 0 && live === null ? (
+            <Box flexGrow={1} flexShrink={1} minWidth={0} paddingBottom={GAP.block}>
+              <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={SHIFT_ROWS}
+                props={{ kind: 'in', title: labelOf(tree), note: noteOf(tree),
+                  chips: chipsOf(tree, e.props.bodyColumns - limb.depth * 3 - 30) }} />
+            </Box>
+          ) : (
           <Box
             flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}
             paddingBottom={isTerminal ? (isLast ? 0 : 1) : GAP.block}
@@ -1309,6 +1366,7 @@ export const register: Register = on => {
                   color={live !== null ? 'claude' : tree.branch === null ? 'warning' : undefined}>
                   {labelOf(tree)}
                 </Text>
+                {step !== null && <Box flexShrink={0}><Text size="caption" color="success">新建</Text></Box>}
                 {tree.isCurrent && (
                   <Box flexShrink={0}><Text size="caption" color="claude">{isTight ? '当前' : '当前会话'}</Text></Box>
                 )}
@@ -1335,7 +1393,7 @@ export const register: Register = on => {
             </Box>
             {live !== null && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, isTerminal ? 0 : 3, isTight)}
             {textRow(<Text size="caption" dimColor wrap="truncate-end">
-              {[ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')}
+              {noteOf(tree)}
             </Text>)}
             {textRow(<Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
               <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - limb.depth * 3 - 30)}</Box>
@@ -1343,6 +1401,7 @@ export const register: Register = on => {
             </Box>)}
             {isExpanded && details(tree)}
           </Box>
+          )}
         </Box>
       )
     }
@@ -1732,7 +1791,7 @@ export const register: Register = on => {
         {reel === null && thumbnail(e.props.bodyColumns)}
         {openTab === 'graph' && graphPage()}
         {openTab === 'trees' && trees.length > 0 && (
-          <Box flexDirection="column">{arrange(trees, now.status === 'ready' ? now.snapshot.base : null).map(row)}
+          <Box flexDirection="column">{arrangeWithGone(trees, now.status === 'ready' ? now.snapshot.base : null, gone).map(row)}
             {!isTerminal && (
               <Box flexWrap="wrap" columnGap={GAP.block} rowGap={GAP.tight} alignItems="center">
                 {LEGEND.map(one => (

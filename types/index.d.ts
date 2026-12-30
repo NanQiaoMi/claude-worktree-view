@@ -62,6 +62,12 @@ export type Activity = {
   text: string
 }
 
+/** 刚新增、刚移除的工作树，只用来播放动画；移除的保留原来的位置和从它长出的分支 */
+export type Moves = {
+  came: { path: string; at: number; step: number }[]
+  gone: { tree: Tree; index: number; children: string[]; at: number }[]
+}
+
 export type Ref = { kind: 'branch' | 'remote' | 'tag'; name: string }
 
 export type Commit = {
@@ -134,6 +140,7 @@ declare module 'claude-code' {
       adding: Shaped<boolean>
       touches: Shaped<Record<string, Touch>>
       activity: Shaped<Activity[]>
+      moves: Shaped<Moves>
       tab: Shaped<'trees' | 'graph'>
       graph: Shaped<Graph | null>
       openCommit: Shaped<OpenCommit | null>

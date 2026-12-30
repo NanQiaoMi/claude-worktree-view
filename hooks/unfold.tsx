@@ -55,31 +55,82 @@ export function drawRow(
   )
 }
 
-/** 展开详情时各行自上而下依次淡入；之后内容更新不再重播。 */
-const Unfold: ClientModule<{ rows: DetailRow[] }, { step: number }> = ({ rows }, surface) => {
+/** 新出现的文件：先淡入，底色再亮一小会儿 */
+const GLOW = 24
+/** 不再有改动的文件：先变淡，再收起 */
+const LEAVE = { faint: 5, fold: 10, last: 15 } as const
+
+type Line = { key: string; row: DetailRow; kind: 'keep' | 'in' | 'out'; from: number }
+type Box = { step: number; lines: Line[]; isCut: boolean; seen: string }
+
+const linesOf = (rows: readonly DetailRow[]): Line[] => rows.map((row, at) => ({
+  key: row.kind === 'file' ? `${row.folder}/${row.name}` : `note:${at}`, row, kind: 'keep', from: 0,
+}))
+
+/** 换上新内容：多出来的文件标成淡入，少掉的留在原处淡出。文件太多没列全时分不清，直接换。 */
+export function mergeLines(had: readonly Line[], rows: readonly DetailRow[], step: number, isPlain: boolean): Line[] {
+  const next = linesOf(rows)
+  if (isPlain) return next
+  const old = new Map(had.filter(one => one.kind !== 'out').map(one => [one.key, one]))
+  const merged = next.map((one): Line => {
+    const was = old.get(one.key)
+    if (was !== undefined) return { ...one, kind: was.kind, from: was.from }
+    return one.row.kind === 'file' ? { ...one, kind: 'in', from: step } : one
+  })
+  had.forEach((one, at) => {
+    if (one.row.kind !== 'file' || next.some(now => now.key === one.key)) return
+    const before = merged.findIndex(now => now.key === had[at - 1]?.key)
+    merged.splice(before + 1, 0, one.kind === 'out' ? one : { ...one, kind: 'out', from: step })
+  })
+  return merged
+}
+
+/** 展开详情时各行自上而下依次淡入；之后只有新增和不再改动的文件各播一次。 */
+const Unfold: ClientModule<{ rows: DetailRow[]; isCut: boolean }, { box: Box }> = ({ rows, isCut }, surface) => {
   const { Box } = surface.elements
+  const seen = JSON.stringify(rows)
   if (surface.state === undefined) {
     // 窗口不在前台时没人看，直接显示完整。
-    let step = surface.isMotionReduced || !surface.isWindowFocused ? DONE : 0
-    // 只为刚展开时的这些行播放，后来多出来的直接显示。
+    const isStill = surface.isMotionReduced || !surface.isWindowFocused
+    const box: Box = { step: isStill ? DONE : 0, lines: linesOf(rows), isCut, seen }
+    // 只为刚展开时的这些行播放，后来多出来的另算。
     const end = rows.length * LAG + LAST
-    surface.setState({ step })
-    if (step < DONE) {
-      const stop = surface.every(TICK_MS, () => {
-        step = surface.isMotionReduced || !surface.isWindowFocused || step + 1 >= end ? DONE : step + 1
-        surface.setState({ step })
-        if (step === DONE) stop()
+    surface.setState({ box })
+    surface.every(TICK_MS, () => {
+      const isMoving = box.lines.some(one => one.kind !== 'keep')
+      if (box.step >= DONE && !isMoving) return
+      box.step = box.step < DONE && (surface.isMotionReduced || !surface.isWindowFocused || box.step + 1 >= end)
+        ? DONE : box.step + 1
+      box.lines = box.lines.flatMap((one): Line[] => {
+        const age = surface.isMotionReduced ? DONE : box.step - one.from
+        if (one.kind === 'out') return age >= LEAVE.last ? [] : [one]
+        return one.kind === 'in' && age >= GLOW ? [{ ...one, kind: 'keep' }] : [one]
       })
-    }
+      surface.setState({ box })
+    })
+  } else if (surface.state.box.seen !== seen) {
+    const { box } = surface.state
+    // 逐行淡入还没播完就来了新内容：直接换上，不叠两种动画。
+    const isPlain = surface.isMotionReduced || box.isCut || isCut || box.step < DONE
+    Object.assign(box, { lines: mergeLines(box.lines, rows, box.step, isPlain), isCut, seen })
   }
-  const step = surface.state?.step ?? 0
+  const box = surface.state?.box
+  const step = box?.step ?? 0
   return (
     <Box flexDirection="column">
-      {rows.map((row, at) => (
-        <Box key={String(at)} height={ROW} flexDirection="column" justifyContent="center">
-          {drawRow(surface.elements as never, row, Math.max(0, Math.min(LAST, step - at * LAG)) as Stage)}
-        </Box>
-      ))}
+      {(box?.lines ?? linesOf(rows)).map((one, at) => {
+        const age = step - one.from
+        const isOut = one.kind === 'out'
+        const stage = isOut ? (age >= LEAVE.faint ? 1 : 2)
+          : Math.max(0, Math.min(LAST, one.kind === 'in' ? Math.floor(age / 2) : step - at * LAG))
+        const height = isOut ? ROW * Math.min(1, (LEAVE.last - age) / (LEAVE.last - LEAVE.fold)) : ROW
+        return (
+          <Box key={isOut ? `out:${one.key}` : one.key} height={+height.toFixed(2)} flexDirection="column" justifyContent="center"
+            overflow="hidden" backgroundColor={one.kind === 'in' ? 'diffAddedDimmed' : undefined}>
+            {drawRow(surface.elements as never, one.row, stage as Stage)}
+          </Box>
+        )
+      })}
     </Box>
   )
 }
