@@ -59,8 +59,11 @@ test('提交图按需加载：不打开不读，每次一页，点开才读文�
   expect(drawing?.includes('new-bbbbbbb2.ts')).toBe(true)
   // 行数和文件清单一次读完；两个文件合计增 13 删 3，画成条形图。
   expect(count('log --no-walk')).toBe(1)
-  expect(/>新增<tspan class="n A" x="\d+">13<\/tspan>/.test(drawing ?? '')).toBe(true)
+  expect(/>新增<tspan class="A" x="\d+">13<\/tspan>/.test(drawing ?? '')).toBe(true)
   expect(drawing).toContain('class="u D"')
+  // 两个文件各有一小段比例条；切换时的动效随系统设置停下。
+  expect(/<path class="A" d="M\d+ 58h\d+M\d+ 78h\d+"\/>/.test(drawing ?? '')).toBe(true)
+  expect(drawing).toContain('transition-duration:0s')
   expect(/<script|foreignObject|\son\w+=|NaN|undefined|Infinity/.test(drawing ?? '')).toBe(false)
   expect((drawing?.length ?? 0) < 131072).toBe(true)
   await ui.press({ key: 'refresh' })

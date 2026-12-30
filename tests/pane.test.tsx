@@ -17,8 +17,11 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
     await ui.press({ key: 'toggle:D:/仓库 一/app-fix' })
+    // 桌面端的详情逐行淡入，等它播放完。
+    const at = surface === 'desktop' ? { in: 'unfold:D:/仓库 一/app-fix' } : {}
+    if (surface === 'desktop') await (ui as any).advance(1000)
     for (const text of [/2 个提交待推送，1 个提交待拉取/, /已 暂存\.ts/, /^new\.ts$/, /新 文件\.md/]) {
-      expect(await ui.find({ type: 'Text', text })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text, ...at })).toBeDefined()
     }
     await ui.press({ key: 'toggle:D:/仓库 一/app-fix' })
     await ui.unmount()

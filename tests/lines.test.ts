@@ -1,6 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 import { parseFiles, readManyFiles } from '../hooks/graph'
-import { linesSvg, sumLines } from '../hooks/reel'
+import { paceOf } from '../hooks/overview'
+import { linesSvg, sharesSvg, sumLines } from '../hooks/reel'
+import { meterSvg } from '../hooks/trim'
 import type { CommitFile } from '../types'
 
 const Z = '\0'
@@ -51,4 +53,37 @@ test('增删条形图：按剩余高度换画法，不超出范围', () => {
   // 文件清单占满，或者没有行数时不画。
   expect(linesSvg(3, 1, 400, 60, 20)).toBe('')
   expect(linesSvg(0, 0, 400, 60, 80)).toBe('')
+})
+
+test('文件比例条：以改得最多的文件为准，很少的也看得见，二进制不画', () => {
+  const svg = sharesSvg([[30, 10], [1, 0], 'binary', [0, 20], null, [0, 0], [500, 1]], 501, 100, 40)
+  const drawn = (code: string) => new RegExp(`class="${code}" d="([^"]*)"`).exec(svg)?.[1]
+  expect(drawn('A')).toBe('M100 58h2M100 78h2M100 178h39')
+  expect(drawn('D')).toBe('M102 58h1M100 118h2M139 178h1')
+  expect(sharesSvg(['binary', null], 1, 100, 40)).toBe('')
+})
+
+test('提交密度：密的时段高，疏的时段低，太少时不画', () => {
+  const day = 86_400_000
+  // 最近 40 条挤在两天里，更早 40 条每十天一条。
+  const times = [...Array.from({ length: 40 }, (_, at) => 1000 * day - at * day / 20),
+    ...Array.from({ length: 40 }, (_, at) => 990 * day - at * 10 * day)]
+  const pace = paceOf(times)
+  expect(pace.length).toBe(40)
+  expect(Math.max(...pace)).toBe(1)
+  expect(Math.min(...pace.slice(0, 15))).toBeGreaterThan(Math.max(...pace.slice(25)))
+  expect(pace.every(one => one > 0 && one <= 1)).toBe(true)
+  // 全部同一时刻时是平的，不会算出 NaN。
+  expect(new Set(paceOf(Array.from({ length: 20 }, () => 5)))).toEqual(new Set([1]))
+  expect(paceOf([3, 2, 1])).toEqual([])
+})
+
+test('进度条从旧长度滑到新长度，减到 0 时收起', () => {
+  const starts = (svg: string) => [...svg.matchAll(/--w:([\d.]+)px/g)].map(one => Number(one[1]))
+  expect(starts(meterSvg({ behind: 50, ahead: 100 }))).toEqual([0, 0])
+  expect(starts(meterSvg({ behind: 50, ahead: 100 }, { behind: 50, ahead: 50 }))).toEqual([20.8, 20.8])
+  const gone = meterSvg({ behind: 0, ahead: 100 }, { behind: 50, ahead: 100 })
+  expect(gone).toContain('width="0.0"')
+  expect(/NaN|Infinity/.test(gone)).toBe(false)
+  expect(meterSvg({ behind: 0, ahead: 0 })).not.toContain('style="')
 })

@@ -2,17 +2,20 @@ import { TINTS } from './graph'
 
 export const METER = { width: 86, height: 8 }
 
-/** 落后（向左）与领先（向右）的圆头进度条，数值是 0 到 100；出现时从中间长出来。 */
-export function meterSvg(behind: number, ahead: number): string {
+export type Reach = { behind: number; ahead: number }
+/** 落后（向左）与领先（向右）的圆头进度条，数值是 0 到 100；从 from 的长度滑到现在的长度。 */
+export function meterSvg({ behind, ahead }: Reach, from: Reach = { behind: 0, ahead: 0 }): string {
   const half = METER.width / 2 - 1.5
-  const bar = (size: number, isLeft: boolean) => {
-    const long = Math.max(5, (half * size) / 100)
+  const longOf = (size: number) => size === 0 ? 0 : Math.max(5, (half * size) / 100)
+  const bar = (size: number, was: number, isLeft: boolean) => {
     const at = isLeft ? 0 : METER.width - half
-    const from = isLeft ? half - long : at
+    const startOf = (long: number) => (isLeft ? half - long : at).toFixed(1)
+    const long = longOf(size)
+    const old = longOf(was)
     return `<rect x="${at}" y="1.5" width="${half}" height="5" rx="2.5" fill="#8a8a85" opacity=".24"/>`
-      + (size > 0 ? `<rect class="${isLeft ? 'l' : 'g'}" x="${from.toFixed(1)}" y="1.5" width="${long.toFixed(1)}" height="5" rx="2.5" fill="${isLeft ? '#8a8a85' : 'url(#a)'}"/>` : '')
+      + (long + old > 0 ? `<rect class="${isLeft ? 'l' : 'g'}" style="--w:${old.toFixed(1)}px;--x:${startOf(old)}px" x="${startOf(long)}" y="1.5" width="${long.toFixed(1)}" height="5" rx="2.5" fill="${isLeft ? '#8a8a85' : 'url(#a)'}"/>` : '')
   }
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${METER.width}" height="${METER.height}" viewBox="0 0 ${METER.width} ${METER.height}"><style>.l,.g{transform-box:fill-box;animation:g .7s cubic-bezier(.2,.7,.2,1)}.l{transform-origin:right}.g{transform-origin:left}@keyframes g{0%{transform:scaleX(0)}}@media(prefers-reduced-motion:reduce){.l,.g{animation:none}}</style><linearGradient id="a"><stop stop-color="#3f9a5c"/><stop offset="1" stop-color="#6cc088"/></linearGradient>${bar(behind, true)}${bar(ahead, false)}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${METER.width}" height="${METER.height}" viewBox="0 0 ${METER.width} ${METER.height}"><style>.l,.g{animation:g .7s cubic-bezier(.2,.7,.2,1)}@keyframes g{0%{x:var(--x);width:var(--w)}}@media(prefers-reduced-motion:reduce){.l,.g{animation:none}}</style><linearGradient id="a"><stop stop-color="#3f9a5c"/><stop offset="1" stop-color="#6cc088"/></linearGradient>${bar(behind, from.behind, true)}${bar(ahead, from.ahead, false)}</svg>`
 }
 
 const mark = (inside: string) =>

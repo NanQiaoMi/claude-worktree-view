@@ -17,6 +17,39 @@ export function parseNodes(text: string): Node[] {
   })
 }
 
+const DAY = 86_400_000
+const PACE_PARTS = 48
+/**
+ * 每一段前后提交有多密：数一数那段时间附近一共有几个提交。
+ * 缩略图的横轴是第几个提交而不是时间，所以疏密要另外画出来。
+ */
+export function paceOf(times: readonly number[]): number[] {
+  const parts = Math.min(PACE_PARTS, Math.floor(times.length / 2))
+  if (parts < 4) return []
+  const sorted = [...times].sort((a, b) => a - b)
+  const reach = Math.max(DAY / 2, ((sorted.at(-1) ?? 0) - (sorted[0] ?? 0)) / 80)
+  /** 早于 when 的有几个 */
+  const before = (when: number) => {
+    let low = 0
+    let high = sorted.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if ((sorted[middle] ?? 0) < when) low = middle + 1
+      else high = middle
+    }
+    return low
+  }
+  const near = Array.from({ length: parts }, (_, at) => {
+    const part = times.slice(Math.floor((at * times.length) / parts), Math.floor(((at + 1) * times.length) / parts))
+    // 历史按分支排列，时间不一定连续，取中间的一个代表这一段。
+    const when = [...part].sort((a, b) => a - b)[Math.floor(part.length / 2)] ?? 0
+    return before(when + reach) - before(when - reach)
+  })
+  const most = Math.max(...near)
+  // 开平方：个别特别密的日子不至于把其余都压平。
+  return near.map(one => Math.round(Math.sqrt(one / most) * 100) / 100)
+}
+
 /** 把逐行的列布局归并成一条条枝蔓：每条只记起止和两端接在哪里。 */
 export function summarize(root: string, nodes: readonly Node[], heads: readonly string[]): Overview {
   const rows = layout(nodes.map(one => ({ ...one, author: '', refs: [], subject: '' })))
@@ -54,6 +87,7 @@ export function summarize(root: string, nodes: readonly Node[], heads: readonly 
   return {
     root, count: nodes.length, isCut: nodes.length >= OVERVIEW_LIMIT, strands: kept, heads: spots,
     newestAt: nodes[0]?.at ?? 0, oldestAt: nodes.at(-1)?.at ?? 0,
+    pace: paceOf(nodes.map(one => one.at)),
   }
 }
 
@@ -150,6 +184,26 @@ export function marksSvg(
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${OVERVIEW_PX}" viewBox="0 0 ${width} ${OVERVIEW_PX}">${style}${enter}${frame}<g class="in">${dots}</g></svg>`
 }
 
+const PACE_PX = 22
+/** 贴着底边的一层淡淡的起伏，越高表示那段时间提交越密 */
+function paceSvg(view: Overview, width: number, height: number): string {
+  if (view.pace.length === 0 || height < 60) return ''
+  const n = (value: number) => String(Math.round(value * 10) / 10)
+  const spots = view.pace.map((one, at) => ({
+    x: xAt(((at + 0.5) / view.pace.length) * (view.count - 1), view.count, width), y: height - 1 - one * PACE_PX,
+  }))
+  const [first, last] = [spots[0], spots.at(-1)]
+  if (first === undefined || last === undefined) return ''
+  // 相邻两点的中点相连，转角处自然圆滑。
+  const curve = spots.slice(1).map((one, at) => {
+    const from = spots[at] ?? one
+    return `Q${n(from.x)} ${n(from.y)} ${n((from.x + one.x) / 2)} ${n((from.y + one.y) / 2)}`
+  }).join('')
+  const right = width - PAD
+  const line = `M${right} ${n(first.y)}${curve}L${PAD} ${n(last.y)}`
+  return `<path d="${line}V${height}H${right}Z" fill="#8a8a85" opacity=".16"/><path d="${line}" stroke="#8a8a85" opacity=".45"/>`
+}
+
 export function overviewSvg(
   view: Overview, width: number, spots: readonly Spot[],
   /** 灰框标出的提交范围 */
@@ -206,7 +260,7 @@ export function overviewSvg(
   const enter = isEntering ? `<style>${DRAW_CSS}${IN_CSS}</style>` : ''
   const back = [...view.strands].sort((a, b) =>
     Number(a.lane === 0) - Number(b.lane === 0) || Number(headTints.has(a.tint)) - Number(headTints.has(b.tint)))
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${style}${enter}<defs><linearGradient id="vf"><stop stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff"/></linearGradient><mask id="vm" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><rect${isEntering ? ' class="vr"' : ''} width="${width}" height="${height}" fill="url(#vf)"/></mask></defs>${frame}<g mask="url(#vm)" fill="none" stroke-linecap="round" stroke-linejoin="round">${back.map(draw).join('')}</g>${isEntering ? `<g class="in">${dots}</g>` : dots}</svg>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">${style}${enter}<defs><linearGradient id="vf"><stop stop-color="#fff" stop-opacity=".3"/><stop offset=".55" stop-color="#fff"/></linearGradient><mask id="vm" maskUnits="userSpaceOnUse" x="0" y="0" width="${width}" height="${height}"><rect${isEntering ? ' class="vr"' : ''} width="${width}" height="${height}" fill="url(#vf)"/></mask></defs>${frame}<g mask="url(#vm)" fill="none" stroke-linecap="round" stroke-linejoin="round">${paceSvg(view, width, height)}${back.map(draw).join('')}</g>${isEntering ? `<g class="in">${dots}</g>` : dots}</svg>`
 }
 
 const BLOCKS = ['▁', '▂', '▃', '▄', '▅', '▆', '▇']

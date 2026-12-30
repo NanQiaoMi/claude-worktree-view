@@ -24,6 +24,9 @@ import {
 } from './overview'
 import { GAP, LINE, ROW, SIDE_LINE, TITLE_ROW } from './space'
 import { arrowSvg, EVENT, eventSvg, LEGEND, METER, meterSvg } from './trim'
+import type { Reach } from './trim'
+import { drawRow } from './unfold'
+import type { DetailRow } from './unfold'
 import { CODES, dateOf, REEL_ROWS, reelHeight, reelSvg } from './reel'
 
 const PANE = { id: 'worktree-panel', title: '工作树', columns: 56 } as const
@@ -72,7 +75,7 @@ const graph = atom({ plugin: 'worktree-view', key: 'graph' } as const,
 const openCommit = atom({ plugin: 'worktree-view', key: 'openCommit' } as const,
   null as OpenCommit | null, { shape: 'openCommit-2' })
 const overview = atom({ plugin: 'worktree-view', key: 'overview' } as const,
-  null as Overview | null, { shape: 'overview-1' })
+  null as Overview | null, { shape: 'overview-2' })
 const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
   { trees: 0, graph: 0 }, { shape: 'offsets-1' })
 const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false)
@@ -156,6 +159,16 @@ const entrances = new Map<string, { key: string; at: number }>()
 const ENTER_MS = 1400
 /** 新提交、新活动的提示显示多久 */
 const NEW_MS = 6000
+
+/** 每条领先、落后进度条现在多长、从多长滑过来；没变时起点也不变，图就不会重画 */
+const reaches = new Map<string, { from: Reach; to: Reach }>()
+function slideOf(key: string, to: Reach): { from: Reach; to: Reach } {
+  const had = reaches.get(key)
+  if (had !== undefined && had.to.behind === to.behind && had.to.ahead === to.ahead) return had
+  const next = { from: had?.to ?? { behind: 0, ahead: 0 }, to }
+  reaches.set(key, next)
+  return next
+}
 
 function isEntering(name: string, key: string, now: number): boolean {
   if (entrances.get(name)?.key !== key) entrances.set(name, { key, at: now })
@@ -486,6 +499,7 @@ async function markOnce($: EngineInterface, file: string, isRunning: boolean) {
 
 async function open($: EngineInterface) {
   entrances.clear()
+  reaches.clear()
   await $.ui.open(PANE)
   void refresh($)
 }
@@ -1123,11 +1137,12 @@ export const register: Register = on => {
           </Box>
         )
       }
+      const slide = slideOf(tree.path, { behind: sizeOf(tree.behind), ahead: sizeOf(tree.ahead) })
       return (
         <Box alignItems="center" gap={GAP.tight} flexShrink={0}>
           <Text size="caption" tabular dimColor>↓{tree.behind}</Text>
           {drawing !== null ? (
-            <drawing.Svg source={meterSvg(sizeOf(tree.behind), sizeOf(tree.ahead))}
+            <drawing.Svg source={meterSvg(slide.to, slide.from)}
               width={METER.width} height={METER.height}
               alt={`落后 ${tree.behind} 个提交，领先 ${tree.ahead} 个提交`} />
           ) : e.surface === 'terminal' ? (
@@ -1157,45 +1172,32 @@ export const register: Register = on => {
       </Box>
     )
 
-    const fileRow = (change: Change) => textRow(
-      <Box gap={GAP.item} alignItems="center">
-        <Box width={2} flexShrink={0}>
-          <Text size="caption" mono color={CHANGE_COLOR[change.kind]}>{CODES[change.code] ?? change.code}</Text>
-        </Box>
-        {fileName(change.path)}
-        <Box flexShrink={0}>
-          <Text size="caption" dimColor tabular
-            color={change.at > 0 && clock - change.at < ACTIVE_MS ? 'claude' : undefined}>
-            {ago(change.at, clock)}
-          </Text>
-        </Box>
-      </Box>,
-    )
+    const detailRows = (tree: Tree): DetailRow[] => {
+      const note = (text: string, added = 0, removed = 0): DetailRow => ({ kind: 'note', text, added, removed })
+      const parent = tree.parent === null ? undefined : trees.find(one => one.path === tree.parent) ?? tree
+      return [
+        note(syncText(tree), tree.added, tree.removed),
+        ...(parent === undefined ? [] : [note(`从 ${labelOf(parent)} 的提交上继续`)]),
+        ...tree.changes.slice(0, SHOWN_CHANGES).map((one): DetailRow => ({
+          kind: 'file', word: CODES[one.code] ?? one.code, tone: CHANGE_COLOR[one.kind],
+          name: baseName(one.path), folder: folderOf(one.path), side: ago(one.at, clock),
+          isHot: one.at > 0 && clock - one.at < ACTIVE_MS,
+        })),
+        ...(tree.total > SHOWN_CHANGES ? [note(`还有 ${tree.total - SHOWN_CHANGES} 个文件`)] : []),
+      ]
+    }
 
-    const details = (tree: Tree) => (
+    const details = (tree: Tree) => {
+      const rows = detailRows(tree)
+      return (
       <Box paddingTop={GAP.tight} gap={GAP.item} alignItems="stretch">
       {/* 左侧细线把展开的内容归到这个工作树名下。 */}
       {drawing !== null && <Box width={SIDE_LINE} flexShrink={0} backgroundColor="promptBorder" />}
       <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-        {textRow(<Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
-          <Box flexShrink={1} minWidth={0}><Text size="caption" dimColor wrap="truncate-end">{syncText(tree)}</Text></Box>
-          {tree.added + tree.removed > 0 && (
-            <Box flexShrink={0} gap={GAP.tight}>
-              <Text size="caption" dimColor>共</Text>
-              {tree.added > 0 && <Text size="caption" color="success" tabular>+{tree.added}</Text>}
-              {tree.removed > 0 && <Text size="caption" color="error" tabular>−{tree.removed}</Text>}
-            </Box>
-          )}
-        </Box>)}
-        {tree.parent !== null && textRow(
-          <Text size="caption" dimColor wrap="truncate-end">
-            从 {labelOf(trees.find(one => one.path === tree.parent) ?? tree)} 的提交上继续
-          </Text>,
-        )}
-        {tree.changes.slice(0, SHOWN_CHANGES).map(fileRow)}
-        {tree.total > SHOWN_CHANGES && textRow(
-          <Text size="caption" dimColor tabular>还有 {tree.total - SHOWN_CHANGES} 个文件</Text>,
-        )}
+        {/* 桌面端各行依次淡入，其他界面直接显示。 */}
+        {e.surface === 'desktop' ? (
+          <Client key={`unfold:${tree.path}`} module="./unfold.tsx" props={{ rows }} width="100%" height={rows.length * ROW} />
+        ) : rows.map(one => textRow(drawRow($.ui.resolve(e) as ElementTable<'desktop'>, one)))}
         <Box alignItems="center" justifyContent="space-between" gap={GAP.item} paddingTop={GAP.tight}>
           <Box flexShrink={1} minWidth={0}>
             <Text size="caption" mono dimColor wrap="truncate-start">{tree.path}</Text>
@@ -1211,7 +1213,8 @@ export const register: Register = on => {
         </Box>
       </Box>
       </Box>
-    )
+      )
+    }
 
     /** 左侧的枝干。图形比行高长，由所在的行裁到正好，因此折行或展开时线都不会断。 */
     const isGrowing = isEntering('limbs', openTab === 'trees' && now.status === 'ready' ? now.snapshot.root : '', clock)
