@@ -50,6 +50,7 @@ claude plugin install worktree-view --marketplace NanQiaoMi/claude-worktree-view
 - **枝干**：左侧是主分支，其他分支错开生长；从另一个工作树继续开发的分支会再错开一级。
 - **每个分支**：最近提交，暂存、修改、新增、冲突的文件数，增删行数，以及相对主分支领先、落后多少个提交。
 - **图形含义**：圆珠是领先的提交，叶片是未提交的改动，虚线表示还没有自己的提交。
+- **新建和移除**：桌面应用里，新工作树的枝条从主干长出并短暂标注「新建」；移除的先标注「已移除」，枝条缩回后再收起。
 - **最近活动**：修改、提交、切换分支、新建和移除工作树。
 
 ### 正在修改
@@ -112,7 +113,8 @@ claude plugin test .
 | `hooks/reel.ts` | 桌面端可滚动的提交图 |
 | `hooks/float.tsx`、`hooks/mini.ts` | 小窗 |
 | `hooks/live.tsx` | 「正在修改」的实时信息 |
-| `hooks/unfold.tsx` | 展开分支时逐行淡入的详情 |
+| `hooks/change.ts`、`hooks/shift.tsx` | 新建、移除工作树时的动画 |
+| `hooks/unfold.tsx` | 展开分支时逐行淡入的详情，文件出现和消失时的动画 |
 
 ## 许可证
 

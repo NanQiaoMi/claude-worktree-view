@@ -28,6 +28,11 @@ let passed = 0
 export const passedCount = () => passed
 let gate: Promise<void> = Promise.resolve()
 let refs = 'v1'
+/** 从工作树列表里去掉某个目录，模拟 git worktree remove；传 null 恢复 */
+let hidden: string | null = null
+export const hideTree = (path: string | null) => { hidden = path }
+let later = 0
+export const passTime = (ms: number) => { later += ms }
 export const moveRefs = () => { refs += '+' }
 
 /** 150 个提交；第 1 个是合并提交，工作树 app-fix 停在第 2 个。 */
@@ -53,7 +58,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
   })
   on('ui.toast', () => ({ value: undefined }))
   on('clock.every', () => new Promise(() => {}))
-  on('clock.now', () => ({ value: 1_800_000_000_000 }))
+  on('clock.now', () => ({ value: 1_800_000_000_000 + later }))
   on('session.cwd', () => ({ value: isRepo ? 'D:/仓库 一/app' : 'D:/none' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('env.get', () => ({ value: 'C:/Users/me' }))
@@ -72,7 +77,9 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
     if (argv[3] === 'D:/none') {
       return { value: { exitCode: 128, stdout: '', stderr: 'fatal: not a git repository', isStdoutTruncated: false, isStderrTruncated: false } }
     }
-    if (line.startsWith('worktree list')) return ok(LIST)
+    if (line.startsWith('worktree list')) {
+      return ok(LIST.split(Z + Z).filter(one => hidden === null || !one.startsWith(`worktree ${hidden}${Z}`)).join(Z + Z))
+    }
     if (line.startsWith('symbolic-ref')) return ok('origin/main\n')
     if (line.startsWith('rev-parse --show-toplevel')) return ok('D:/仓库 一/app\n')
     if (line.startsWith('rev-parse')) return ok('ddddddd4\n')
