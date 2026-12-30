@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { arrange, limbCells } from '../hooks/limbs'
-import { overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
+import { arrange, limbCells, limbSvg } from '../hooks/limbs'
+import { marksSvg, overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
 import type { Tree } from '../types'
 import { engine, pane, settle, start } from './engine'
 
@@ -84,4 +84,25 @@ test('按住缩略图拖动：提交图跟着移动，没按住时不动', async
   await go('up', 28)
   expect(/^第 7\d–150 条$/.test(await range() ?? '')).toBe(true)
   await ui.unmount()
+})
+
+test('进场动画只在刚打开时带上；开始修改只换标记层，不动缩略图', () => {
+  const limb = arrange([tree('main', { isMain: true }), tree('a', { ahead: 2 })], 'main')[1]
+  if (limb === undefined) throw new Error('缺少枝条')
+  const look = { isLive: false, isCurrent: false, health: 'good' } as const
+  const still = limbSvg(limb, look)
+  expect(/class="(tk|br|nd|bu)"/.test(still)).toBe(false)
+  const entering = limbSvg(limb, { ...look, order: 1 })
+  expect(entering).toContain('class="br"')
+  // 每个分组都要闭合，否则整张图画不出来。
+  for (const svg of [still, entering, limbSvg(limb, { ...look, order: 1, isLive: true, isNew: true })]) {
+    expect(svg.match(/<g[ >]/g)?.length).toBe(svg.match(/<\/g>/g)?.length)
+  }
+  expect(limbSvg(limb, { ...look, isNew: true })).toContain('class="bu"')
+
+  const map = summarize('D:/a', parseNodes('m 4 a b\nb 3 r\na 2 r\nr 1\n'), ['b'])
+  const spot = (isLive: boolean) => [{ hash: 'b', isLive, isCurrent: false }]
+  expect(marksSvg(map, 400, spot(true), null, false)).toContain('class="w"')
+  expect(marksSvg(map, 400, spot(false), null, false)).not.toContain('class="w"')
+  expect(overviewSvg(map, 400, [], null)).not.toContain('class="vr"')
 })

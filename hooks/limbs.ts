@@ -71,7 +71,12 @@ export const limbWidth = (depth: number) => LEFT + depth * STEP + 13
 const xOf = (level: number) => LEFT + level * STEP
 const colorOf = (tint: number) => TINTS[tint % TINTS.length] ?? TINTS[0]
 
-type Look = { isLive: boolean; isCurrent: boolean; health: 'good' | 'bad' }
+type Look = { isLive: boolean; isCurrent: boolean; health: 'good' | 'bad'
+  /** 刚打开这一页：第几个长出来；null 表示不播 */
+  order?: number | null
+  /** 刚刚有了新提交，节点绽开一圈绿光 */
+  isNew?: boolean
+}
 
 /** 叶片数随未提交的文件数缓慢增加：1、2 到 4、5 到 12、更多。 */
 export const leavesOf = (total: number) =>
@@ -92,6 +97,11 @@ export function limbSvg(limb: Limb, look: Look): string {
     )
   }
 
+  const order = look.order ?? null
+  const group = (name: string) => { if (order !== null) parts.push(`<g class="${name}">`) }
+  const end = () => { if (order !== null) parts.push('</g>') }
+
+  group('tk')
   // 主干：顶端从节点开始，最后一行渐隐，像伸进土里的根。
   if (depth === 0) line(`M${x} ${LIMB_NODE}V${LIMB_PX}`, color, 3)
   else line(`M${xOf(0)} 0V${limb.isLast ? root + 26 : LIMB_PX}`, limb.isLast ? 'url(#root)' : TINTS[0], 3)
@@ -103,6 +113,8 @@ export function limbSvg(limb: Limb, look: Look): string {
     const from = xOf(depth - 1)
     if (depth > 1) line(`M${from} ${limb.isParentAbove ? 0 : root}V${LIMB_PX}`, parentColor, 2)
     if (limb.hasChildren) line(`M${x} 0V${LIMB_NODE}`, color, 2)
+    end()
+    group('br')
     const y1 = root - 22
     const y2 = root - 22
     const curve = `M${from} ${root}C${from} ${y1} ${x} ${y2} ${x} ${LIMB_NODE}`
@@ -127,6 +139,8 @@ export function limbSvg(limb: Limb, look: Look): string {
     }
   }
 
+  end()
+  group('nd')
   // 叶片：未提交的改动。
   const leaves = leavesOf(tree?.total ?? 0)
   const spots = [[-24, 1], [24, 1], [-62, 0.86], [62, 0.86]] as const
@@ -143,10 +157,19 @@ export function limbSvg(limb: Limb, look: Look): string {
     : `<circle cx="${x}" cy="${LIMB_NODE}" r="4.8" fill="${core}"/>`)
   if (look.isCurrent) parts.push(`<circle cx="${x}" cy="${LIMB_NODE}" r="1.7" fill="#fff"/>`)
 
+  if (look.isNew) {
+    const ring = `cx="${x}" cy="${LIMB_NODE}" r="5" stroke="#4FAE6E" stroke-width="1.8"`
+    parts.push(`<circle class="bu" ${ring}/><circle class="bu late" ${ring}/>`)
+  }
+  end()
+
+  const wait = (order ?? 0) * 0.09
+  const enter = order === null ? '' : `<style>.tk{animation:tk .3s ${wait.toFixed(2)}s linear backwards}.br{animation:br .45s ${(wait + 0.15).toFixed(2)}s ease-out backwards}.nd{transform-origin:${x}px ${LIMB_NODE}px;animation:nd .4s ${(depth === 0 ? 0 : wait + 0.45).toFixed(2)}s cubic-bezier(.3,1.6,.5,1) backwards}@keyframes tk{0%{clip-path:inset(0 -20px 100% -20px)}99%{clip-path:inset(0 -20px 70% -20px)}100%{clip-path:inset(0 -20px 0 -20px)}}@keyframes br{0%{clip-path:inset(100% -20px -20px -20px)}100%{clip-path:inset(-20px)}}@keyframes nd{0%{transform:scale(0)}}@media(prefers-reduced-motion:reduce){.tk,.br,.nd{animation:none}}</style>`
+  const bloom = look.isNew ? `<style>.bu{transform-origin:${x}px ${LIMB_NODE}px;opacity:0;animation:bu 1.1s ease-out 2}.bu.late{animation-delay:.25s}@keyframes bu{0%{transform:scale(1);opacity:.9}100%{transform:scale(3);opacity:0}}@media(prefers-reduced-motion:reduce){.bu{animation:none}}</style>` : ''
   const style = look.isLive
     ? '<style>.sap{animation:s 1.5s linear infinite}.leaf{transform-origin:0 0;animation:l 2.6s ease-in-out infinite}@keyframes s{to{stroke-dashoffset:-32}}@keyframes l{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(6deg)}}@media(prefers-reduced-motion:reduce){.sap,.leaf{animation:none}}' + WAVE_CSS + '</style>'
     : ''
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${LIMB_PX}" viewBox="0 0 ${width} ${LIMB_PX}">${style}<defs>`
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${LIMB_PX}" viewBox="0 0 ${width} ${LIMB_PX}">${style}${enter}${bloom}<defs>`
     + `<linearGradient id="grow" gradientUnits="userSpaceOnUse" x1="0" y1="${root}" x2="0" y2="${LIMB_NODE}"><stop stop-color="${parentColor}"/><stop offset=".6" stop-color="${color}"/></linearGradient>`
     + `<linearGradient id="root" gradientUnits="userSpaceOnUse" x1="0" y1="${root - 8}" x2="0" y2="${root + 24}"><stop stop-color="${TINTS[0]}"/><stop offset="1" stop-color="${TINTS[0]}" stop-opacity="0"/></linearGradient>`
     + `</defs><g fill="none" stroke-linecap="round">${parts.join('')}</g></svg>`
