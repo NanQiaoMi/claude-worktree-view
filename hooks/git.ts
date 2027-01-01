@@ -4,14 +4,20 @@ export type Run = (
   argv: readonly string[],
 ) => Promise<{ exitCode: number; stdout: string; stderr: string; isStdoutTruncated?: boolean }>
 
-/** 路径的修改时间；目录取其直接内容里最新的一个，读不到为 0。 */
-export type ModifiedAt = (path: string, isDirectory: boolean) => Promise<number>
+export type Times = {
+  /** 文件的修改时间，读不到为 0 */
+  file: (path: string) => Promise<number>
+  /** 文件夹直接内容各自的修改时间，读不到为空 */
+  folder: (path: string) => Promise<readonly { name: string; at: number }[]>
+}
 
 /** 与主分支的比较和最近提交只取决于提交号，缓存后每轮刷新只需跑 status。 */
 export type Cache = Map<string, string>
 
 const MAX_CHANGES = 40
 const MAX_TIMED = 200
+/** 每个工作树每轮最多读几个未跟踪的文件夹，免得一次放进大量文件时拖慢刷新 */
+export const MAX_FOLDERS = 200
 const MAX_ACTIVITY = 20
 
 // --no-optional-locks：后台轮询不抢 index.lock，不会妨碍正在执行的 git 命令。
@@ -140,8 +146,72 @@ async function cached(
   return ran.stdout
 }
 
+/** 未跟踪的文件夹里最近改过的文件；path 相对工作树，读不到时间为 0。 */
+type Newest = { path: string; at: number }
+
+// macOS 上文件夹列出的名字可能是拆开的重音符号，git 给的是合并后的。
+const sameName = (name: string) => name.normalize('NFC')
+
+/**
+ * git status 把未跟踪的文件夹合成一条，这里找出每个文件夹里（含各级子文件夹）最近改过的文件。
+ * 有哪些文件由 git 列出，被忽略的不算；时间按文件夹整批读，不逐个文件查。
+ */
+export async function newestInFolders(
+  run: Run, times: Times, root: string, folders: readonly string[],
+): Promise<Map<string, Newest>> {
+  const found = new Map<string, Newest>()
+  if (folders.length === 0) return found
+  const listed = await run(git(root, 'ls-files', '--others', '--exclude-standard', '-z'))
+  const files = listed.exitCode === 0 ? listed.stdout.split('\0') : []
+  // 最后一段要么是空的，要么是输出被截断时不完整的路径。
+  files.pop()
+
+  const inside = new Map<string, Set<string>>()
+  for (const file of files) {
+    // 以 / 结尾的是嵌在里面的另一个仓库，不算这里的改动。
+    if (file.endsWith('/')) continue
+    const cut = file.lastIndexOf('/') + 1
+    const names = inside.get(file.slice(0, cut))
+    if (names === undefined) inside.set(file.slice(0, cut), new Set([sameName(file.slice(cut))]))
+    else names.add(sameName(file.slice(cut)))
+  }
+
+  const wanted = new Set(folders)
+  const places: { top: string; folder: string; depth: number; names: Set<string> | null }[] = []
+  const seen = new Set<string>()
+  for (const [folder, names] of inside) {
+    let depth = 0
+    for (let end = folder.length; end > 0; end = folder.lastIndexOf('/', end - 2) + 1) {
+      const top = folder.slice(0, end)
+      if (wanted.has(top)) {
+        places.push({ top, folder, depth, names })
+        seen.add(top)
+        break
+      }
+      depth += 1
+    }
+  }
+  // 没列出文件的（嵌套的仓库，或 git 没读成）退回只看第一层。
+  for (const top of wanted) if (!seen.has(top)) places.push({ top, folder: top, depth: 0, names: null })
+  // 超出上限时先保证浅的。
+  places.sort((a, b) => a.depth - b.depth)
+
+  const read = places.slice(0, MAX_FOLDERS)
+  const entries = await Promise.all(read.map(one => times.folder(`${root}/${one.folder}`)))
+  // 全部读完再按固定顺序比较：时间相同时每次都选同一个，面板不会来回重画。
+  for (const [i, { top, folder, names }] of read.entries()) {
+    for (const one of entries[i] ?? []) {
+      if (names !== null && !names.has(sameName(one.name))) continue
+      if (one.at > (found.get(top)?.at ?? 0)) {
+        found.set(top, { path: names === null ? top : folder + sameName(one.name), at: one.at })
+      }
+    }
+  }
+  return found
+}
+
 async function readTree(
-  run: Run, modifiedAt: ModifiedAt, cache: Cache, root: string, listed: Listed,
+  run: Run, times: Times, cache: Cache, root: string, listed: Listed,
   baseSha: string, others: readonly string[],
 ): Promise<Omit<Tree, 'name' | 'isMain' | 'isCurrent' | 'parent'>> {
   const { isBare: _, ...rest } = listed
@@ -162,14 +232,19 @@ async function readTree(
   ])
   const failed = status !== null && status.exitCode !== 0
   const parsed = parseStatus(status === null || failed ? '' : status.stdout)
+  // 嵌在本目录里的其他工作树有自己的一行，不算作本工作树的修改。
+  const isNested = (path: string) => others.some(one =>
+    `${one}/`.toLowerCase().startsWith(`${listed.path}/${path}`.toLowerCase()))
+  const folders = parsed.changes.map(one => one.path)
+    .filter(path => path.endsWith('/') && !isNested(path))
+  const newestIn = await newestInFolders(run, times, listed.path, folders)
   const timed = await Promise.all(parsed.changes.map(async change => {
-    const full = `${listed.path}/${change.path}`
-    // 嵌在本目录里的其他工作树有自己的一行，不算作本工作树的修改。
-    const isNested = change.path.endsWith('/') && others.some(one =>
-      `${one}/`.toLowerCase().startsWith(full.toLowerCase()))
-    const at = isNested || change.code === 'D'
-      ? 0 : await modifiedAt(full, change.path.endsWith('/'))
-    return { ...change, at }
+    if (change.path.endsWith('/')) {
+      const inner = newestIn.get(change.path)
+      return { ...change, at: inner?.at ?? 0, file: inner?.path ?? change.path }
+    }
+    const at = change.code === 'D' ? 0 : await times.file(`${listed.path}/${change.path}`)
+    return { ...change, at, file: change.path }
   }))
   timed.sort((a, b) => b.at - a.at)
   const newest = timed[0]
@@ -184,9 +259,9 @@ async function readTree(
   return {
     ...rest,
     ...parsed,
-    changes: timed.slice(0, MAX_CHANGES),
+    changes: timed.slice(0, MAX_CHANGES).map(({ file: _, ...change }) => change),
     editedAt: newest?.at ?? 0,
-    editedFile: newest !== undefined && newest.at > 0 ? newest.path : '',
+    editedFile: newest !== undefined && newest.at > 0 ? newest.file : '',
     added: Number(/(\d+) insertion/.exec(diff)?.[1] ?? 0),
     removed: Number(/(\d+) deletion/.exec(diff)?.[1] ?? 0),
     problem: failed ? firstLine(status.stderr) : null,
@@ -218,7 +293,7 @@ async function findParent(
 }
 
 export async function collect(
-  run: Run, modifiedAt: ModifiedAt, cache: Cache, path: string, cwd: string,
+  run: Run, times: Times, cache: Cache, path: string, cwd: string,
 ): Promise<{ snapshot: Snapshot } | { error: string }> {
   const list = await run(git(path, 'worktree', 'list', '--porcelain', '-z'))
   if (list.exitCode !== 0) return { error: firstLine(list.stderr) }
@@ -240,7 +315,7 @@ export async function collect(
   const trees = await Promise.all(
     all.filter(one => !one.isBare).map(async one => ({
       ...(await readTree(
-        run, modifiedAt, cache, root, one, baseSha,
+        run, times, cache, root, one, baseSha,
         all.filter(other => other !== one).map(other => other.path),
       )),
       name: baseName(one.path),

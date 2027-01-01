@@ -83,7 +83,7 @@ claude plugin install worktree-view --marketplace NanQiaoMi/claude-worktree-view
 
 - 界面只有中文。
 - 有改动时约每 1.5 秒刷新一次，平时约每 3 秒。
-- 未跟踪的文件夹只检查第一层文件，更深处的改动可能不会点亮。
+- 新建、还没有被 git 跟踪的文件夹会逐级检查，每个工作树每轮最多读 200 个；一次放进更多文件夹时先看浅的，更深处的改动可能不会点亮。
 - 主要在 Windows 桌面应用上使用；终端、VS Code 和手机端只经过自动测试，其中 VS Code 和手机端没有动画。
 - 小窗里不能用滚轮，请上下拖动或用方向键。
 
