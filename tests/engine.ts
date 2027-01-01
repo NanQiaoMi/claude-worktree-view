@@ -94,6 +94,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
     if (line.startsWith('symbolic-ref')) return ok('origin/main\n')
     if (line.startsWith('rev-parse --show-toplevel')) return ok('D:/仓库 一/app\n')
     if (line.startsWith('rev-parse')) return ok('ddddddd4\n')
+    if (line === 'remote') return ok('origin\n')
     if (line.startsWith('remote -v')) return ok('origin\thttps://github.com/me/app.git (fetch)\norigin\thttps://github.com/me/app.git (push)\n')
     if (argv.at(-1) === 'refs/remotes') return ok(remote.refs)
     if (line.startsWith('for-each-ref')) return ok(refs)

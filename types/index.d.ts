@@ -48,6 +48,8 @@ export type Snapshot = {
   baseHead: string
   baseSubject: string
   baseAt: number
+  /** 远程的名字，用来分清跟踪的是远程分支还是另一个本地分支 */
+  remotes: string[]
   trees: Tree[]
 }
 

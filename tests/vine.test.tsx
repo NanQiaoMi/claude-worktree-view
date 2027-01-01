@@ -20,7 +20,7 @@ const pulls = (one: Pull | null): Pulls => ({
 })
 /** 每一步的状态缩成一个字母，后面是说明 */
 const brief = (over: Partial<Tree>, asked: Pulls | null, base = 'origin/main') => {
-  const found = progressOf(tree(over), asked, base)
+  const found = progressOf(tree(over), asked, base, ['origin'])
   return found === null ? null
     : `${found.stages.map(one => one.state[0]).join('')} ${found.at} ${found.tone} ${found.text}`
 }
@@ -35,6 +35,8 @@ test('没开启 PR 状态：只有提交和推送两步', () => {
   expect(brief({ upstream: null, toPush: null, ahead: 0 }, null)).toBe('nt 0 go 还没有新提交')
   expect(brief({ upstream: null, toPush: null, ahead: 0, total: 4 }, null)).toBe('nt 0 go 4 个未提交')
   expect(brief({ toPush: null }, null)).toBe('dn 1 go 远程分支已删除')
+  // 跟踪的是另一个本地分支，名字里带斜杠也不算推送过。
+  expect(brief({ upstream: 'feature/parent' }, null)).toBe('dn 1 go 3 个提交还没推送')
 })
 
 test('主分支、游离和读不到的工作树没有进度', () => {
@@ -61,13 +63,16 @@ test('有 PR 时依次走过检查、审查、合并', () => {
   expect(at({ state: 'merged', checks: null, review: null })).toBe('dddssd 5 done 已合并')
   expect(at({ state: 'merged' }, { toPush: null })).toBe('dddddd 5 done 已合并')
   expect(at({ state: 'closed' })).toBe('ddnttt 2 off 已关闭')
+  // 没设置跟踪、但 PR 里不是本地这份代码：不能说可以合并。
+  expect(at({}, { upstream: null, toPush: null, head: 'h2' })).toBe('dntttt 1 go 本地代码和 PR 里的不同')
+  expect(at({}, { upstream: null, toPush: null })).toBe('dddddn 5 go 可以合并')
   // 又有新提交：PR 里的检查结果是旧代码的，退回推送这一步。
   expect(at({}, { toPush: 2 })).toBe('dntttt 1 go 2 个提交还没推送')
 })
 
 test('枝条图：只有现在这一步在动，合并后开花，卡住时标红', () => {
   const draw = (over: Partial<Pull>, here: Partial<Tree> = {}, from: number | null = null, size = 420) => {
-    const found = progressOf(tree(here), pulls(pull(over)), 'origin/main')
+    const found = progressOf(tree(here), pulls(pull(over)), 'origin/main', ['origin'])
     if (found === null) throw new Error('没有进度')
     return vineSvg(found, 2, size, from).source
   }
@@ -95,7 +100,7 @@ test('枝条图：只有现在这一步在动，合并后开花，卡住时标�
 })
 
 test('终端和小窗的画法', () => {
-  const look = (over: Partial<Pull>, here: Partial<Tree> = {}) => progressOf(tree(here), pulls(pull(over)), 'origin/main')!
+  const look = (over: Partial<Pull>, here: Partial<Tree> = {}) => progressOf(tree(here), pulls(pull(over)), 'origin/main', ['origin'])!
   const text = (over: Partial<Pull>, here: Partial<Tree> = {}) => vineCells(look(over, here)).map(one => one.text).join('')
   expect(text({ checks: 'wait', review: 'required' })).toBe('◆━●━●━●━◉┄○┄◇')
   expect(text({ checks: 'fail' })).toBe('◆━●━●━●━✕┄●┄◇')

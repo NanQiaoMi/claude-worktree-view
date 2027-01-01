@@ -60,7 +60,7 @@ const WRITERS = new Set(['Edit', 'Write', 'NotebookEdit'])
 const READ_ONLY = new Set(['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'])
 
 const view = atom({ plugin: 'worktree-view', key: 'view' } as const,
-  { status: 'loading' } as View, { shape: 'view-3' })
+  { status: 'loading' } as View, { shape: 'view-4' })
 const expanded = atom({ plugin: 'worktree-view', key: 'expanded' } as const,
   null as string | null, { shape: 'expanded-1' })
 const repos = atom({ plugin: 'worktree-view', key: 'repos' } as const,
@@ -927,7 +927,9 @@ export const register: Register = on => {
         ].filter(Boolean).join(' ')
         const sync = tree.ahead === null || tree.behind === null ? '' : `↓${tree.behind} ↑${tree.ahead}`
         // 小窗地方小，枝条缩成细细一条，只写现在这一步。
-        const progress = live === null ? progressOf(tree, queried, now.status === 'ready' ? now.snapshot.base : null) : null
+        const progress = live === null ? progressOf(
+          tree, queried, now.status === 'ready' ? now.snapshot.base : null, now.status === 'ready' ? now.snapshot.remotes : [],
+        ) : null
         return {
           key: tree.path, left, title: labelOf(tree), side: brief(tree.committedAt),
           age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
@@ -1479,7 +1481,9 @@ export const register: Register = on => {
 
     /** 推送进度：一行字说明现在卡在哪，下面是从主干长出、合并时汇回主干的枝条。 */
     const progressRow = (limb: Limb, tree: Tree) => {
-      const progress = progressOf(tree, queried, now.status === 'ready' ? now.snapshot.base : null)
+      const progress = progressOf(
+          tree, queried, now.status === 'ready' ? now.snapshot.base : null, now.status === 'ready' ? now.snapshot.remotes : [],
+        )
       if (progress === null) return null
       const pull = pullOf(queried, tree)
       const tones = { go: 'claude', bad: 'error', done: 'success', off: undefined } as const

@@ -27,15 +27,17 @@ const bad = (name: string, note: string): Stage => ({ name, note, state: 'bad' }
 const todo = (name: string): Stage => ({ name, note: '', state: 'todo' })
 
 /** 一个分支走到哪一步了；主分支、游离和读不到的工作树没有进度。 */
-export function progressOf(tree: Tree, pulls: Pulls | null, base: string | null): Progress | null {
+export function progressOf(
+  tree: Tree, pulls: Pulls | null, base: string | null, remotes: readonly string[],
+): Progress | null {
   const { branch, upstream, total } = tree
   if (branch === null || tree.isMissing || tree.problem !== null) return null
   if (base !== null && (branch === base || base.endsWith(`/${branch}`))) return null
 
   const pull = pullOf(pulls, tree)
   const isAsked = pulls !== null && pulls.at > 0
-  // 刚从主分支切出来的分支常跟踪着主分支，那不算推送过。
-  const isOwn = upstream !== null && upstream.includes('/')
+  // 跟踪着另一个本地分支，或刚从主分支切出来还跟踪着主分支，都不算推送过。
+  const isOwn = upstream !== null && remotes.some(one => upstream.startsWith(`${one}/`))
     && upstream !== base && !(base !== null && upstream.endsWith(`/${base}`))
   const isGone = isOwn && tree.toPush === null
   const isPushed = !isGone && (isOwn || pulls?.branches[keyOf(tree)] !== undefined)
@@ -66,6 +68,10 @@ export function progressOf(tree: Tree, pulls: Pulls | null, base: string | null)
     // 已经有 PR 时保留编号：后面几步是旧代码的结果，不再算数。
     const after = pull === null ? rest : [todo(`PR ${pull.number}`), ...rest.slice(1)]
     return finish([commit, now('推送', note), ...after], 'go', text)
+  }
+  // 没设置跟踪时数不出差几个，但能看出 PR 里不是本地这份代码，检查结果就不作数。
+  if (!isOwn && pull !== null && pull.head !== tree.head) {
+    return finish([commit, now('推送', '和 PR 不同'), todo(`PR ${pull.number}`), ...rest.slice(1)], 'go', '本地代码和 PR 里的不同')
   }
   if (!isAsked) return finish([commit, done('已推送')], 'go', '已推送')
   if (pull === null) return finish([commit, done('已推送'), now('PR', '还没创建'), ...rest.slice(1)], 'go', '已推送，还没有 PR')
