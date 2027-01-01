@@ -32,7 +32,7 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
   await widget.unmount()
 
   // 只读保证：只允许这几个查询命令。
-  const allowed = ['worktree list', 'symbolic-ref --quiet', 'rev-parse --show-toplevel', 'rev-parse --verify', 'status --porcelain=v2', 'log -1', 'diff --no-ext-diff', 'rev-list --left-right', 'log --topo-order', 'log --no-walk=unsorted', 'rev-list --topo-order', 'ls-files --others']
+  const allowed = ['worktree list', 'symbolic-ref --quiet', 'rev-parse --show-toplevel', 'rev-parse --verify', 'status --porcelain=v2', 'log -1', 'diff --no-ext-diff', 'rev-list --left-right', 'log --topo-order', 'log --no-walk=unsorted', 'rev-list --topo-order', 'ls-files --others', 'remote']
   for (const argv of seen) {
     expect(argv.slice(0, 3)).toEqual(['git', '--no-optional-locks', '-C'])
     expect(allowed.includes(argv.slice(4, 6).join(' '))).toBe(true)
@@ -88,7 +88,7 @@ const tree = (over: Partial<Tree>): Tree => ({
 
 test('活动记录能区分修改、提交、切换、新建和移除', () => {
   const now = 1_800_000_000_000
-  const snap = (...trees: Tree[]) => ({ root: 'D:/a', name: 'a', base: null, baseHead: '', baseSubject: '', baseAt: 0, trees })
+  const snap = (...trees: Tree[]) => ({ root: 'D:/a', name: 'a', base: null, baseHead: '', baseSubject: '', baseAt: 0, remotes: [], trees })
   const kinds = (a: Tree[], b: Tree[]) =>
     compareSnapshots(snap(...a), snap(...b), now).map(one => one.kind)
   const was = tree({})

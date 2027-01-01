@@ -302,8 +302,9 @@ export async function collect(
   const root = all[0]?.path
   if (root === undefined) return { error: '没有读到任何工作树' }
 
-  const [base, here] = await Promise.all([
+  const [base, remotes, here] = await Promise.all([
     findBase(run, root),
+    run(git(root, 'remote')),
     run(git(cwd, 'rev-parse', '--show-toplevel')),
   ])
   const baseSha = base === null
@@ -334,6 +335,7 @@ export async function collect(
       root, name: baseName(root), base, baseHead: baseSha,
       baseSubject: tip.trim().split(' ').slice(1).join(' '),
       baseAt: Number(tip.split(' ')[0] || 0) * 1000,
+      remotes: remotes.exitCode === 0 ? remotes.stdout.split(/\r?\n/).filter(Boolean) : [],
       trees: trees.map((one, at) => ({ ...one, parent: parents[at] ?? null })),
     },
   }

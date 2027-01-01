@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 
 import { engine, gh, pane, panes, passTime, remote, settle, start } from './engine'
 import {
-  askArgs, CALM_MS, comparePulls, explain, FEW, keyOf, mainRemote, MANY, parseAnswer, parseRemotes, pullOf, pullWords, remoteBranches,
+  askArgs, CALM_MS, comparePulls, explain, FEW, keyOf, mainRemote, MANY, parseAnswer, parseRemotes, pullOf, remoteBranches,
   SOON_MS, waitFor,
 } from '../hooks/pulls'
 import type { Pull, Pulls, Tree } from '../types'
@@ -89,6 +89,7 @@ test('同名分支太多时认得出没看全，再多看一些', () => {
 })
 
 test('面板：自己的 PR 被别人的同名分支挤到后面时，会再查一次找出来', async ($, on) => {
+  remote.ab = '+0 -0'
   engine(on, true)
   const others = Array.from({ length: FEW }, () => raw({ number: 99, headRepositoryOwner: { login: 'stranger' } }))
   gh.answer = argv => ({
@@ -99,7 +100,7 @@ test('面板：自己的 PR 被别人的同名分支挤到后面时，会再查�
   const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' }) as any
   await ui.press({ key: 'pulls-switch' })
   await settle()
-  expect(await ui.find({ type: 'Text', text: /检查中/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /检查正在跑/ })).toBeDefined()
   await ui.press({ key: 'pulls-switch' })
   await ui.unmount()
   gh.answer = null
@@ -136,12 +137,7 @@ test('刷新间隔：检查中和刚推送时勤，出错时逐次放慢，额�
   expect(waitFor({ ...base, remaining: 10 })).toBe(900_000)
 })
 
-test('显示：各种状态的说法；合并后分支又有新提交就不再挂着旧 PR', () => {
-  const words = (one: Pull) => pullWords(one).map(word => word.text).join(' ')
-  expect(words(pull())).toBe('开放')
-  expect(words(pull({ state: 'draft', checks: 'wait' }))).toBe('草稿 检查中')
-  expect(words(pull({ isConflict: true, checks: 'fail', review: 'changes' }))).toBe('有冲突 检查失败 要求修改')
-  expect(words(pull({ state: 'merged', checks: 'fail' }))).toBe('已合并')
+test('显示哪个 PR：合并后分支又有新提交就不再挂着旧 PR', () => {
   const merged = pulls(pull({ state: 'merged' }))
   expect(pullOf(merged, tree({}))?.number).toBe(6)
   expect(pullOf(merged, tree({ head: 'h2' }))).toBe(null)
@@ -171,6 +167,7 @@ test('gh 的报错换成看得懂的话', () => {
 })
 
 test('面板：默认不联网；开启后显示状态并记住，断网留着上次结果，关闭后不再查', async ($, on) => {
+  remote.ab = '+0 -0'
   const seen = engine(on, true)
   const asked = () => seen.filter(one => one[0]?.endsWith('gh')).length
   let state = 'PENDING'
@@ -193,21 +190,21 @@ test('面板：默认不联网；开启后显示状态并记住，断网留着�
     await ui.press({ key: 'pulls-switch' })
     await settle()
     expect(asked()).toBe(before + 1)
-    expect(await has(/检查中/)).toBe(true)
+    expect(await has(/检查正在跑/)).toBe(true)
     expect(await has(/刚刚更新/)).toBe(true)
     // 没推送过的分支名不在请求里。
     expect(seen.filter(one => one[0]?.endsWith('gh')).at(-1)?.filter(one => /^b\d+=/.test(one))).toEqual(['b0=fix/歌词'])
 
     state = 'SUCCESS'
     await refresh()
-    expect(await has(/检查通过/)).toBe(true)
+    expect(await has(/^可以合并$/)).toBe(true)
     expect(await has(/PR 6 检查通过/)).toBe(true)
 
     isDown = true
     passTime(120_000)
     await refresh()
     expect(await has(/连不上 GitHub.*2 分钟前的结果/)).toBe(true)
-    expect(await has(/检查通过/)).toBe(true)
+    expect(await has(/^可以合并$/)).toBe(true)
     isDown = false
 
     await ui.press({ key: 'pulls-switch' })

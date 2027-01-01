@@ -15,7 +15,7 @@ const tree = (path: string, over: Partial<Tree> = {}): Tree => ({
   toPull: null, ahead: 1, behind: 0, parent: null, subject: '', committedAt: 0, ...over,
 })
 const snap = (root: string, ...trees: Tree[]) =>
-  ({ root, name: root, base: 'main', baseHead: '', baseSubject: '', baseAt: 0, trees })
+  ({ root, name: root, base: 'main', baseHead: '', baseSubject: '', baseAt: 0, remotes: [], trees })
 const main = tree('main', { isMain: true, ahead: 0 })
 
 test('移除的工作树先留在原位，时间到了再收掉；换仓库不算', () => {
