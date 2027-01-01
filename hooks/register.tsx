@@ -7,7 +7,7 @@ import type {
 import {
   addActivity, baseName, collect, compareSnapshots, labelOf, listTrees, normalize, samePath, treeOf,
 } from './git'
-import type { Cache } from './git'
+import type { Cache, Times } from './git'
 import { advanceMoves, arrangeWithGone, MOVE_WAITS, NO_MOVES, noteMoves } from './change'
 import {
   belowCells, GRAPH_PX, graphWidth, lanesOf, layout, NODE_Y, PAGE, ROW_PX, readFiles, readLog, readManyFiles,
@@ -189,16 +189,12 @@ let overviewKey = ''
 let isGraphRunning = false
 let wantedCommits = PAGE
 
-async function modifiedAt($: EngineInterface, path: string, isDirectory: boolean) {
-  try {
-    if (!isDirectory) return (await $.fs.stat(path)).mtimeMs
-    const entries = await $.fs.list(path)
-    return Math.max(0, ...entries.map(one => one.mtimeMs))
-  } catch {
-    // 文件可能在两次读取之间被删掉，按没有时间处理。
-    return 0
-  }
-}
+/** 文件可能在两次读取之间被删掉，读不到就按没有时间处理。 */
+const timesOf = ($: EngineInterface): Times => ({
+  file: path => $.fs.stat(path).then(one => one.mtimeMs, () => 0),
+  folder: path => $.fs.list(path)
+    .then(all => all.map(one => ({ name: one.name, at: one.mtimeMs })), () => []),
+})
 
 /** 有工作树在改时时间走得细一些，好让「正在修改」按时熄灭；平时一分钟一格。 */
 function roundedNow(trees: readonly Tree[], marks: Record<string, Touch>, now: number) {
@@ -233,7 +229,7 @@ async function refreshOnce($: EngineInterface) {
   ])
 
   let repo = picked ?? cwd
-  let found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, repo, cwd)
+  let found = await collect(run, timesOf($), cache, repo, cwd)
   // 会话不在仓库里时，先退到添加过的仓库，再退到用过的仓库里工作树最多的一个。
   if (picked === null && 'error' in found) {
     const fallback = saved[0] ?? others[0]
@@ -242,7 +238,7 @@ async function refreshOnce($: EngineInterface) {
       return
     }
     repo = fallback
-    found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, repo, cwd)
+    found = await collect(run, timesOf($), cache, repo, cwd)
   }
   // 刷新途中换了仓库：丢弃这次结果，紧接着的一轮会读新的。
   if ((await read($, selected)) !== picked) return
@@ -550,7 +546,7 @@ async function addRepo($: EngineInterface, typed: string): Promise<string | null
   const path = normalize(typed)
   if (path === '') return '请输入仓库路径'
   const run = (argv: readonly string[]) => $.process.run(argv, { timeoutMs: 20_000 })
-  const found = await collect(run, (path, isDirectory) => modifiedAt($, path, isDirectory), cache, path, await $.session.cwd())
+  const found = await collect(run, timesOf($), cache, path, await $.session.cwd())
   if ('error' in found) return `无法添加：${found.error}`
   const { root } = found.snapshot
   const saved = await update($, repos, list =>
