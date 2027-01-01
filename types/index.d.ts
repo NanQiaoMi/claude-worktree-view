@@ -56,7 +56,7 @@ export type Touch = { file: string; at: number; isRunning: boolean }
 
 export type Activity = {
   at: number
-  kind: 'edit' | 'commit' | 'move' | 'switch' | 'added' | 'removed'
+  kind: 'edit' | 'commit' | 'move' | 'switch' | 'added' | 'removed' | 'pull'
   tree: string
   branch: string
   text: string
@@ -123,6 +123,33 @@ export type Overview = {
 /** 展开的提交；files 为 null 表示还在读 */
 export type OpenCommit = { hash: string; files: CommitFile[] | null; problem: string | null }
 
+/** GitHub 上的一个 PR */
+export type Pull = {
+  number: number
+  title: string
+  url: string
+  state: 'open' | 'draft' | 'merged' | 'closed'
+  /** 没有配置检查时为 null */
+  checks: 'pass' | 'fail' | 'wait' | null
+  review: 'approved' | 'changes' | 'required' | null
+  isConflict: boolean
+  /** GitHub 还在计算能否合并 */
+  isSettling: boolean
+  /** PR 最新的提交号 */
+  head: string
+}
+
+export type Pulls = {
+  root: string
+  /** 工作树路径和本地分支名 → GitHub 上的分支名；没推送过的不在里面 */
+  branches: Record<string, string>
+  byBranch: Record<string, Pull>
+  /** 上次成功查到的时间，还没成功过为 0 */
+  at: number
+  /** 最近一次没查成的原因 */
+  problem: string | null
+}
+
 export type View =
   | { status: 'loading' }
   | { status: 'empty' }
@@ -145,6 +172,9 @@ declare module 'claude-code' {
       graph: Shaped<Graph | null>
       openCommit: Shaped<OpenCommit | null>
       overview: Shaped<Overview | null>
+      pulls: Shaped<Pulls | null>
+      /** 是否联网查询 PR；默认关闭，以本机保存的为准 */
+      watching: boolean
       /** 小窗里两个页面各自滚到第几行 */
       /** 小窗是否显示 */
       floating: boolean

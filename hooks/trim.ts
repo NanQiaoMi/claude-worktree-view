@@ -30,7 +30,7 @@ export const LEGEND = [
 
 /** 圆点和上方枝条图的主干在同一条竖线上，高度正好是一行 */
 export const EVENT = { width: 26, height: 20 }
-const EVENT_TINTS = { edit: '#D9A441', commit: '#4FAE6E', move: '#8a8a85', switch: TINTS[0], added: '#4FAE6E', removed: '#D9534F' }
+const EVENT_TINTS = { edit: '#D9A441', commit: '#4FAE6E', move: '#8a8a85', switch: TINTS[0], added: '#4FAE6E', removed: '#D9534F', pull: TINTS[0] }
 /** 「最近活动」左侧的时间线；刚发生的一条会闪一下。at 让每条的图各不相同。 */
 export function eventSvg(kind: keyof typeof EVENT_TINTS, at: number, isFirst: boolean, isLast: boolean, isNew: boolean): string {
   const color = EVENT_TINTS[kind]

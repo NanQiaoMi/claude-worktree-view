@@ -21,7 +21,7 @@ export const MAX_FOLDERS = 200
 const MAX_ACTIVITY = 20
 
 // --no-optional-locks：后台轮询不抢 index.lock，不会妨碍正在执行的 git 命令。
-const git = (path: string, ...args: string[]) => [
+export const git = (path: string, ...args: string[]) => [
   'git', '--no-optional-locks', '-C', path, ...args,
 ]
 
