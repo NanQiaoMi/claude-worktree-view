@@ -24,7 +24,7 @@ import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
 } from './overview'
 import {
-  askArgs, comparePulls, explain, mainRemote, MANY, parseAnswer, pullOf, pullWords, readPushed, remoteBranches, waitFor,
+  askArgs, comparePulls, explain, mainRemote, MANY, parseAnswer, pullOf, readPushed, remoteBranches, waitFor,
 } from './pulls'
 import { SHIFT_ROWS } from './shift'
 import type { ShiftProps } from './shift'
@@ -33,6 +33,7 @@ import { arrowSvg, EVENT, eventSvg, LEGEND, METER, meterSvg } from './trim'
 import type { Reach } from './trim'
 import { drawRow } from './unfold'
 import type { DetailRow } from './unfold'
+import { MINI_PX, progressOf, vineAlt, vineBlots, vineCells, VINE_PX, vineSvg } from './vine'
 import { CODES, dateOf, REEL_ROWS, reelHeight, reelSvg } from './reel'
 
 const PANE = { id: 'worktree-panel', title: '工作树', columns: 56 } as const
@@ -182,6 +183,18 @@ function slideOf(key: string, to: Reach): { from: Reach; to: Reach } {
   const next = { from: had?.to ?? { behind: 0, ahead: 0 }, to }
   reaches.set(key, next)
   return next
+}
+
+/** 每根 PR 枝条长到第几步、从哪一步长过来；长完就不再播，之后文字变了也不会重来 */
+const climbs = new Map<string, { from: number; to: number; at: number }>()
+const CLIMB_MS = 1500
+function climbOf(key: string, to: number, now: number): number | null {
+  let had = climbs.get(key)
+  if (had === undefined || had.to !== to) {
+    had = { from: had?.to ?? -1, to, at: now }
+    climbs.set(key, had)
+  }
+  return now - had.at < CLIMB_MS && had.from < to ? had.from : null
 }
 
 function isEntering(name: string, key: string, now: number): boolean {
@@ -646,6 +659,7 @@ async function markOnce($: EngineInterface, file: string, isRunning: boolean) {
 async function open($: EngineInterface) {
   entrances.clear()
   reaches.clear()
+  climbs.clear()
   await $.ui.open(PANE)
   void refresh($)
 }
@@ -896,13 +910,13 @@ export const register: Register = on => {
         return { limb, live, isLive: live !== null, isBad, isCurrent: limb.tree?.isCurrent ?? false }
       })
       const { blots, lefts, flows } = miniTrees(looks, px, rowPx)
-      const rows = looks.map(({ limb: { tree }, live, isBad, isCurrent }, index): FloatRow => {
+      const rows = looks.map(({ limb: { tree, tint }, live, isBad, isCurrent }, index): FloatRow => {
         const left = (lefts[index] ?? 0) / CELL.x
         if (tree === null) {
           const base = now.status === 'ready' ? now.snapshot : null
           return {
             key: 'trunk', left, title: base?.base ?? '', side: brief(base?.baseAt ?? 0),
-            note: base?.baseSubject || ' ', noteColor: null, isLive: false, age: 0, isStrong: false, live: null,
+            note: base?.baseSubject || ' ', noteColor: null, isLive: false, age: 0, isStrong: false, live: null, vine: null,
           }
         }
         const burst = bursts.get(tree.path)
@@ -912,9 +926,8 @@ export const register: Register = on => {
           edited > 0 ? `修改 ${edited}` : '', untracked > 0 ? `新增 ${untracked}` : '',
         ].filter(Boolean).join(' ')
         const sync = tree.ahead === null || tree.behind === null ? '' : `↓${tree.behind} ↑${tree.ahead}`
-        const pull = pullOf(queried, tree)
-        // 小窗地方小，只写最要紧的一项。
-        const pullNote = pull === null ? '' : `PR ${pull.number} ${pullWords(pull)[0]?.text ?? ''}`
+        // 小窗地方小，枝条缩成细细一条，只写现在这一步。
+        const progress = live === null ? progressOf(tree, queried, now.status === 'ready' ? now.snapshot.base : null) : null
         return {
           key: tree.path, left, title: labelOf(tree), side: brief(tree.committedAt),
           age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
@@ -922,10 +935,11 @@ export const register: Register = on => {
             file: baseName(live.file) || live.label, added: burst?.added ?? 0, removed: burst?.removed ?? 0,
           },
           note: live !== null ? ''
-            : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), pullNote, sync, tree.subject]
+            : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), progress?.text, sync, tree.subject]
               .filter(Boolean).join(' · '),
           noteColor: live !== null ? 'claude' : isBad ? 'error' : tree.total > 0 ? 'warning' : null,
           isLive: live !== null, isStrong: isCurrent,
+          vine: progress === null ? null : { art: vineBlots(progress, tint), width: MINI_PX / CELL.x },
         }
       })
       return { art: blots, flows, rows }
@@ -937,7 +951,7 @@ export const register: Register = on => {
       const { blots, left, spots } = miniGraph(lines, heads.map(one => one ? 'tree' : 'none'), px, rowPx)
       const rows = shown.map((commit, index): FloatRow => ({
         key: commit.hash, left: left / CELL.x, title: commit.subject || '（无说明）', side: brief(commit.at),
-        note: '', noteColor: null, isLive: false, age: 0, isStrong: heads[index] ?? false, live: null,
+        note: '', noteColor: null, isLive: false, age: 0, isStrong: heads[index] ?? false, live: null, vine: null,
       }))
       // 正在修改的工作树停在哪条提交上，哪条的节点就跟着呼吸。
       const flows = shown.flatMap((commit, index): Flow[] => {
@@ -1328,7 +1342,9 @@ export const register: Register = on => {
     const detailRows = (tree: Tree): DetailRow[] => {
       const note = (text: string, added = 0, removed = 0): DetailRow => ({ kind: 'note', text, added, removed })
       const parent = tree.parent === null ? undefined : trees.find(one => one.path === tree.parent) ?? tree
+      const pull = pullOf(queried, tree)
       return [
+        ...(pull === null ? [] : [note(`PR ${pull.number}：${pull.title}`)]),
         note(syncText(tree), tree.added, tree.removed),
         ...(parent === undefined ? [] : [note(`从 ${labelOf(parent)} 的提交上继续`)]),
         ...tree.changes.slice(0, SHOWN_CHANGES).map((one): DetailRow => ({
@@ -1461,20 +1477,37 @@ export const register: Register = on => {
       </Box>
     )
 
-    /** PR 编号可点开网页；没有 PR 的分支不占这一行。 */
-    const pullRow = (tree: Tree) => {
+    /** 推送进度：一行字说明现在卡在哪，下面是从主干长出、合并时汇回主干的枝条。 */
+    const progressRow = (limb: Limb, tree: Tree) => {
+      const progress = progressOf(tree, queried, now.status === 'ready' ? now.snapshot.base : null)
+      if (progress === null) return null
       const pull = pullOf(queried, tree)
-      if (pull === null) return null
-      return textRow(
+      const tones = { go: 'claude', bad: 'error', done: 'success', off: undefined } as const
+      // 已经推送、又没开启 PR 状态时没有要做的事，不必强调。
+      const isCalm = progress.tone === 'off' || progress.stages[progress.at]?.state === 'done' && progress.tone === 'go'
+      const words = (
         <Text size="caption" tabular wrap="truncate-end">
-          <Link href={pull.url} label={`PR ${pull.number}`} />
-          {pullWords(pull).map(one => (
-            <Text color={one.tone === 'inactive' ? undefined : one.tone} dimColor={one.tone === 'inactive'}>
-              {'  '}{one.text}
-            </Text>
+          {drawing === null && vineCells(progress).map(one => (
+            <Text dimColor={one.ink === 'quiet'} color={one.ink === 'quiet' ? undefined
+              : one.ink === 'error' ? 'error' : tintOf(one.ink === 'trunk' ? 0 : limb.tint)}>{one.text}</Text>
           ))}
-          <Text dimColor>{'  '}{pull.title}</Text>
-        </Text>,
+          {drawing === null ? '  ' : ''}
+          {pull !== null && <Link href={pull.url} label={`PR ${pull.number}`} />}
+          {pull !== null ? '  ' : ''}
+          <Text color={isCalm ? undefined : tones[progress.tone]} dimColor={isCalm}>{progress.text}</Text>
+        </Text>
+      )
+      if (drawing === null) return words
+      // 左边是枝干和间隔，右边留一点余量，图不会被裁掉。
+      const room = Math.round(Math.max(200, Math.min(560, e.props.bodyColumns * 8.3 - limbWidth(limb.depth) - 28)))
+      const vine = vineSvg(progress, limb.tint, room, climbOf(tree.path, progress.at, clock))
+      return (
+        <Box flexDirection="column">
+          {textRow(words)}
+          <Box overflow="hidden">
+            <drawing.Svg source={vine.source} alt={vineAlt(progress)} width={vine.width} height={VINE_PX} />
+          </Box>
+        </Box>
       )
     }
 
@@ -1564,7 +1597,7 @@ export const register: Register = on => {
               <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - limb.depth * 3 - 30)}</Box>
               {meter(tree)}
             </Box>)}
-            {pullRow(tree)}
+            {progressRow(limb, tree)}
             {isExpanded && details(tree)}
           </Box>
           )}

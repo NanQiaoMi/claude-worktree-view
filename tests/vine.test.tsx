@@ -1,0 +1,123 @@
+import { expect, test } from 'claude-code/testing'
+
+import { engine, gh, pane, remote, settle, start } from './engine'
+import { progressOf, vineBlots, vineCells, vineSvg } from '../hooks/vine'
+import type { Pull, Pulls, Tree } from '../types'
+
+const tree = (over: Partial<Tree> = {}): Tree => ({
+  path: '/a', name: 'a', branch: 'x', head: 'h1', isMain: false, isCurrent: false,
+  isLocked: false, isMissing: false, problem: null,
+  counts: { staged: 0, edited: 0, untracked: 0, conflict: 0 }, total: 0, changes: [],
+  editedAt: 0, editedFile: '', added: 0, removed: 0, upstream: 'origin/x', toPush: 0,
+  toPull: 0, ahead: 3, behind: 0, parent: null, subject: '', committedAt: 0, ...over,
+})
+const pull = (over: Partial<Pull> = {}): Pull => ({
+  number: 6, title: '标题', url: 'https://github.com/me/app/pull/6', state: 'open', checks: 'pass',
+  review: 'approved', isConflict: false, isSettling: false, head: 'h1', ...over,
+})
+const pulls = (one: Pull | null): Pulls => ({
+  root: '/r', branches: { '/a\nx': 'x' }, byBranch: one === null ? {} : { x: one }, at: 1, problem: null,
+})
+/** 每一步的状态缩成一个字母，后面是说明 */
+const brief = (over: Partial<Tree>, asked: Pulls | null, base = 'origin/main') => {
+  const found = progressOf(tree(over), asked, base)
+  return found === null ? null
+    : `${found.stages.map(one => one.state[0]).join('')} ${found.at} ${found.tone} ${found.text}`
+}
+
+test('没开启 PR 状态：只有提交和推送两步', () => {
+  expect(brief({}, null)).toBe('dd 1 go 已推送')
+  expect(brief({ toPush: 2 }, null)).toBe('dn 1 go 2 个提交还没推送')
+  expect(brief({ upstream: null, toPush: null }, null)).toBe('dn 1 go 3 个提交还没推送')
+  // 刚从主分支切出来的分支跟踪着主分支，不算推送过。
+  expect(brief({ upstream: 'origin/main', toPush: 3 }, null)).toBe('dn 1 go 3 个提交还没推送')
+  expect(brief({ upstream: 'origin/main', toPush: 1, ahead: 1 }, null, 'main')).toBe('dn 1 go 1 个提交还没推送')
+  expect(brief({ upstream: null, toPush: null, ahead: 0 }, null)).toBe('nt 0 go 还没有新提交')
+  expect(brief({ upstream: null, toPush: null, ahead: 0, total: 4 }, null)).toBe('nt 0 go 4 个未提交')
+  expect(brief({ toPush: null }, null)).toBe('dn 1 go 远程分支已删除')
+})
+
+test('主分支、游离和读不到的工作树没有进度', () => {
+  expect(brief({ branch: 'main' }, null)).toBe(null)
+  expect(brief({ branch: 'main' }, null, 'main')).toBe(null)
+  expect(brief({ branch: null }, null)).toBe(null)
+  expect(brief({ isMissing: true }, null)).toBe(null)
+  expect(brief({ problem: '坏了' }, null)).toBe(null)
+})
+
+test('有 PR 时依次走过检查、审查、合并', () => {
+  const at = (over: Partial<Pull>, here: Partial<Tree> = {}) => brief(here, pulls(pull(over)))
+  expect(brief({}, pulls(null))).toBe('ddnttt 2 go 已推送，还没有 PR')
+  expect(at({ state: 'draft' })).toBe('ddnddt 2 go 草稿')
+  expect(at({ checks: 'wait', review: 'required' })).toBe('dddntt 3 go 检查正在跑')
+  expect(at({ checks: 'fail' })).toBe('dddbdt 3 bad 检查失败')
+  expect(at({ review: 'required' })).toBe('ddddnt 4 go 等待审查')
+  expect(at({ review: 'changes' })).toBe('ddddbt 4 bad 要求修改')
+  expect(at({})).toBe('dddddn 5 go 可以合并')
+  expect(at({ checks: null, review: null })).toBe('dddssn 5 go 可以合并')
+  expect(at({ isConflict: true })).toBe('dddddb 5 bad 有冲突')
+  // 检查还在跑，但冲突已经出现：两处都要看得到。
+  expect(at({ checks: 'wait', isConflict: true })).toBe('dddndb 3 bad 检查正在跑 · 有冲突')
+  expect(at({ state: 'merged', checks: null, review: null })).toBe('dddssd 5 done 已合并')
+  expect(at({ state: 'merged' }, { toPush: null })).toBe('dddddd 5 done 已合并')
+  expect(at({ state: 'closed' })).toBe('ddnttt 2 off 已关闭')
+  // 又有新提交：PR 里的检查结果是旧代码的，退回推送这一步。
+  expect(at({}, { toPush: 2 })).toBe('dntttt 1 go 2 个提交还没推送')
+})
+
+test('枝条图：只有现在这一步在动，合并后开花，卡住时标红', () => {
+  const draw = (over: Partial<Pull>, here: Partial<Tree> = {}, from: number | null = null, size = 420) => {
+    const found = progressOf(tree(here), pulls(pull(over)), 'origin/main')
+    if (found === null) throw new Error('没有进度')
+    return vineSvg(found, 2, size, from).source
+  }
+  const count = (text: string, part: string) => text.split(part).length - 1
+  const waiting = draw({ checks: 'wait' })
+  expect(count(waiting, 'class="w"')).toBe(1)
+  expect(count(waiting, 'class="sap"')).toBe(1)
+  expect(waiting).toContain('prefers-reduced-motion')
+  expect(waiting).toContain('prefers-color-scheme:dark')
+  const failed = draw({ checks: 'fail' })
+  expect(failed).toContain('#D9534F')
+  expect(failed.includes('class="sap"')).toBe(false)
+  const merged = draw({ state: 'merged' })
+  expect(count(merged, '<ellipse')).toBe(5)
+  expect(merged.includes('stroke-dasharray')).toBe(false)
+  // 空心珠个数就是没推送的提交数，最多 4 颗。
+  expect(count(draw({}, { toPush: 2 }), 'r="2.8" stroke=')).toBe(2)
+  expect(count(draw({}, { toPush: 9 }), 'r="2.8" stroke=')).toBe(4)
+  // 长出来的动画只在给出起点时才有。
+  expect(draw({ state: 'merged' }, {}, 4)).toContain('@keyframes gr')
+  expect(merged.includes('@keyframes gr')).toBe(false)
+  // 窄的时候只写现在这一步。
+  expect(count(draw({ checks: 'wait' }, {}, null, 260), '<text')).toBe(2)
+  for (const source of [waiting, failed, merged]) expect(/NaN|undefined/.test(source)).toBe(false)
+})
+
+test('终端和小窗的画法', () => {
+  const look = (over: Partial<Pull>, here: Partial<Tree> = {}) => progressOf(tree(here), pulls(pull(over)), 'origin/main')!
+  const text = (over: Partial<Pull>, here: Partial<Tree> = {}) => vineCells(look(over, here)).map(one => one.text).join('')
+  expect(text({ checks: 'wait', review: 'required' })).toBe('◆━●━●━●━◉┄○┄◇')
+  expect(text({ checks: 'fail' })).toBe('◆━●━●━●━✕┄●┄◇')
+  expect(text({ state: 'merged', checks: null, review: null })).toBe('◆━●━●━●━·━·━◆')
+  for (const over of [{ checks: 'wait' }, { checks: 'fail' }, { state: 'merged' }, { state: 'closed' }] as const) {
+    const blots = vineBlots(look(over), 2)
+    expect(blots.length).toBeLessThan(90)
+    expect(blots.flatMap(one => one.slice(0, 4)).every(one => Number.isFinite(one) && Number(one) >= 0)).toBe(true)
+  }
+})
+
+test('四种界面和小窗都画出推送进度；有新提交没推送时写明', async ($, on) => {
+  remote.ab = '+2 -1'
+  gh.answer = null
+  engine(on, true)
+  await $.session.start(start)
+  await settle()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    const ui = await $.ui.mount({ ...pane('dock'), surface }) as any
+    expect(await ui.find({ type: 'Text', text: /2 个提交还没推送/ })).toBeDefined()
+    if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /◆━●━◉/ })).toBeDefined()
+    else expect((await ui.findAll({ type: 'Svg' })).some((one: any) => /推送进度：第 2 步/.test(JSON.stringify(one)))).toBe(true)
+    await ui.unmount()
+  }
+})

@@ -158,23 +158,6 @@ export function pullOf(pulls: Pulls | null, tree: Tree): Pull | null {
   return isOver && pull.head !== tree.head ? null : pull
 }
 
-type Tone = 'success' | 'warning' | 'error' | 'claude' | 'inactive'
-/** 依次是：状态、冲突、检查、审查。已经结束的只剩状态。 */
-export function pullWords(pull: Pull): { text: string; tone: Tone }[] {
-  if (pull.state === 'merged') return [{ text: '已合并', tone: 'claude' }]
-  if (pull.state === 'closed') return [{ text: '已关闭', tone: 'inactive' }]
-  const words: { text: string; tone: Tone }[] = []
-  if (pull.state === 'draft') words.push({ text: '草稿', tone: 'inactive' })
-  if (pull.isConflict) words.push({ text: '有冲突', tone: 'error' })
-  if (pull.checks === 'pass') words.push({ text: '检查通过', tone: 'success' })
-  if (pull.checks === 'fail') words.push({ text: '检查失败', tone: 'error' })
-  if (pull.checks === 'wait') words.push({ text: '检查中', tone: 'warning' })
-  if (pull.review === 'approved') words.push({ text: '已批准', tone: 'success' })
-  if (pull.review === 'changes') words.push({ text: '要求修改', tone: 'error' })
-  if (pull.review === 'required') words.push({ text: '待审查', tone: 'inactive' })
-  return words.length > 0 ? words : [{ text: '开放', tone: 'success' }]
-}
-
 /** 比较前后两次查询，得出 PR 发生了什么。第一次查到的不算变化。 */
 export function comparePulls(before: Pulls | null, after: Pulls, trees: readonly Tree[], now: number): Activity[] {
   if (before === null || before.root !== after.root || before.at === 0) return []

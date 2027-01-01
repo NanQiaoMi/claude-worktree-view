@@ -18,6 +18,8 @@ export type FloatRow = {
   isStrong: boolean
   /** 正在修改：第二行改为显示文件和本轮行数 */
   live: { file: string; added: number; removed: number } | null
+  /** 推送进度缩成的一小条，宽度单位是格 */
+  vine: { art: Blot[]; width: number } | null
 }
 export type FloatEvent = { word: string; color: string; branch: string; text: string; side: string }
 export type FloatProps = {
@@ -299,7 +301,16 @@ const Float: ClientModule<FloatProps, State> = (props, surface) => {
         {props.rows.map((row, at) => (row.note !== '' || row.live !== null) && (
           <Box key={`${row.key}-note`} position="absolute" left={+(row.left + enter(at)).toFixed(2)} right={edge} height={1}
             top={at * rowHeight + pad + 1}>
-            {liveNote(row) ?? <Text wrap="truncate-end" dimColor={row.noteColor === null} color={row.noteColor ?? undefined}>{row.note}</Text>}
+            {liveNote(row) ?? (
+              <Box gap={1} width="100%">
+                {row.vine !== null && (
+                  <Box position="relative" width={+row.vine.width.toFixed(2)} height={1} flexShrink={0}>{paint(row.vine.art)}</Box>
+                )}
+                <Box flexGrow={1} flexShrink={1} minWidth={0}>
+                  <Text wrap="truncate-end" dimColor={row.noteColor === null} color={row.noteColor ?? undefined}>{row.note}</Text>
+                </Box>
+              </Box>
+            )}
           </Box>
         ))}
         </Box>
