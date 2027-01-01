@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { ElementTable, RenderElement, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import type {
-  Activity, Change, Commit, CommitFile, Graph, Moves, OpenCommit, Overview, Snapshot, Touch, Tree, View,
+  Activity, Change, Commit, CommitFile, Graph, Moves, OpenCommit, Overview, Pulls, Snapshot, Touch, Tree, View,
 } from '../types'
 import {
   addActivity, baseName, collect, compareSnapshots, labelOf, listTrees, normalize, samePath, treeOf,
@@ -23,6 +23,9 @@ import type { LiveFile, LiveProps } from './live'
 import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
 } from './overview'
+import {
+  askArgs, comparePulls, explain, mainRemote, parseAnswer, pullOf, pullWords, readPushed, remoteBranches, waitFor,
+} from './pulls'
 import { SHIFT_ROWS } from './shift'
 import type { ShiftProps } from './shift'
 import { GAP, LINE, ROW, SIDE_LINE, TITLE_ROW } from './space'
@@ -81,6 +84,9 @@ const openCommit = atom({ plugin: 'worktree-view', key: 'openCommit' } as const,
   null as OpenCommit | null, { shape: 'openCommit-2' })
 const overview = atom({ plugin: 'worktree-view', key: 'overview' } as const,
   null as Overview | null, { shape: 'overview-2' })
+const pulls = atom({ plugin: 'worktree-view', key: 'pulls' } as const,
+  null as Pulls | null, { shape: 'pulls-1' })
+const watching = atom({ plugin: 'worktree-view', key: 'watching' } as const, false)
 const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
   { trees: 0, graph: 0 }, { shape: 'offsets-1' })
 const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false)
@@ -95,6 +101,7 @@ const ACTIVITY_LOOK = {
   switch: { word: '切换', color: 'claude' },
   added: { word: '新建', color: 'success' },
   removed: { word: '移除', color: 'error' },
+  pull: { word: 'PR', color: 'claude' },
 } as const
 
 const CHANGE_COLOR = {
@@ -297,6 +304,113 @@ async function refresh($: EngineInterface) {
   } finally {
     isRunning = false
   }
+}
+
+/** 桌面应用启动的程序常常不带终端里的 PATH，再到常见的安装位置找一遍 */
+const GH_PLACES = ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']
+let ghPath: string | null = null
+/** PR 查询自己的节奏，与本地刷新互不等待 */
+const pace = { isRunning: false, nextAt: 0, failures: 0, pushedAt: 0, refs: '', root: '', asked: '' }
+
+async function runGh($: EngineInterface, args: readonly string[]) {
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+  const places = ghPath !== null ? [ghPath]
+    : ['gh', ...(home === undefined ? [] : [`${normalize(home)}/.local/bin/gh`]), ...GH_PLACES]
+  for (const place of places) {
+    try {
+      const ran = await $.process.run([place, ...args], { timeoutMs: 20_000, env: { GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1' } })
+      ghPath = place
+      return ran
+    } catch (error) {
+      // 超时说明程序是有的，不必再找别处。
+      if (ghPath !== null || /time/i.test(error instanceof Error ? error.message : '')) {
+        ghPath = null
+        return { exitCode: 1, stdout: '', stderr: '' }
+      }
+    }
+  }
+  return null
+}
+
+/** 面板或小窗开着、且打开了开关时才查；没到时间、也没有新推送时直接返回。 */
+async function loadPulls($: EngineInterface, isForced = false) {
+  if (pace.isRunning) return
+  pace.isRunning = true
+  try {
+    // 开关以保存的为准：在别的会话里关掉，这里也立刻停。
+    const isOn = (await $.store.get('pulls')) === true
+    if (isOn !== (await read($, watching))) await update($, watching, () => isOn)
+    if (!isOn) {
+      if ((await read($, pulls)) !== null) await update($, pulls, () => null)
+      return
+    }
+    const shown = await read($, view)
+    if (shown.status !== 'ready') return
+    if (!(await read($, floating)) && !(await $.ui.panes()).some(one => one.id === PANE.id)) return
+    const { root, trees, base } = shown.snapshot
+    const now = await $.clock.now()
+    const { remotes, refs } = await readPushed(argv => $.process.run(argv, { timeoutMs: 20_000 }), root)
+    const isSame = pace.root === root
+    if (isSame && pace.refs !== refs) Object.assign(pace, { pushedAt: now, nextAt: 0, failures: 0 })
+    if (!isSame) Object.assign(pace, { nextAt: 0, failures: 0, pushedAt: 0 })
+    Object.assign(pace, { root, refs })
+
+    const remote = mainRemote(remotes)
+    const names = remoteBranches(trees, refs, remotes, base)
+    const asked = [...names].join('\n')
+    if (asked !== pace.asked) pace.nextAt = 0
+    if (!isForced && now < pace.nextAt) return
+    pace.asked = asked
+
+    const had = await read($, pulls)
+    const old = had?.root === root ? had : null
+    const branches = [...new Set(names.values())]
+    const save = async (next: Pulls) => {
+      // 查询途中可能换了仓库或关掉了开关。
+      const still = await read($, view)
+      if (still.status !== 'ready' || still.snapshot.root !== root || (await $.store.get('pulls')) !== true) return
+      const fresh = comparePulls(old, next, trees, now)
+      if (fresh.length > 0) await update($, activity, list => addActivity(list, fresh))
+      await update($, pulls, () => next)
+    }
+    const fail = async (problem: string) => {
+      pace.failures += 1
+      pace.nextAt = now + waitFor({ pulls: [], failures: pace.failures, pushedAt: 0, remaining: 0, resetAt: 0, now })
+      // 留着上次的结果，只说明没查成。
+      await save({ root, branches: old?.branches ?? {}, byBranch: old?.byBranch ?? {}, at: old?.at ?? 0, problem })
+    }
+    const settle = async (byBranch: Pulls['byBranch'], remaining: number, resetAt: number) => {
+      pace.failures = 0
+      pace.nextAt = now + waitFor({
+        pulls: Object.values(byBranch), failures: 0, pushedAt: pace.pushedAt, remaining, resetAt, now,
+      })
+      await save({ root, branches: Object.fromEntries(names), byBranch, at: now, problem: null })
+    }
+
+    if (remote === undefined) return await fail('这个仓库没有 GitHub 远程地址')
+    // 没有推送过的分支就没有可查的，不必联网。
+    if (branches.length === 0) return await settle({}, Infinity, 0)
+    const ran = await runGh($, askArgs(remote, branches))
+    if (ran === null) return await fail('没有找到 gh：请先安装 GitHub CLI')
+    if (ran.exitCode !== 0) return await fail(explain(ran.stderr))
+    let answer
+    try {
+      answer = parseAnswer(ran.stdout, branches, remotes.map(one => one.owner))
+    } catch {
+      return await fail('GitHub 返回的内容读不懂，稍后自动重试')
+    }
+    await settle(answer.byBranch, answer.remaining, answer.resetAt)
+  } finally {
+    pace.isRunning = false
+  }
+}
+
+async function setWatching($: EngineInterface, next: boolean) {
+  await $.store.set('pulls', next)
+  await update($, watching, () => next)
+  if (!next) await update($, pulls, () => null)
+  Object.assign(pace, { nextAt: 0, failures: 0 })
+  void loadPulls($).catch(() => undefined)
 }
 
 /** 提交图只在打开那一页时才读；引用没变、也不要求更多时直接返回。 */
@@ -658,6 +772,7 @@ export const register: Register = on => {
       ticks += 1
       // 没人在改时隔一次查一次，少占资源。
       if (ticks % 2 === 0 || Date.now() < hotUntil) void refresh($)
+      if (ticks % 2 === 0) void loadPulls($).catch(() => undefined)
     })
     isTerminalSession = e.surface === 'terminal'
     for (const id of OLD_PANES) void $.ui.close({ id }).catch(() => undefined)
@@ -742,10 +857,11 @@ export const register: Register = on => {
     const width = Math.min(FLOAT_COLUMNS, e.props.floatColumns - 2)
     const height = Math.min(FLOAT_ROWS, Math.floor(e.props.floatRows))
     if (width < 28 || height < 8) return next(e)
-    const [now, marks, clock, page, had, map, at, events] = await Promise.all([
+    const [now, marks, clock, page, had, map, at, events, asked] = await Promise.all([
       read($, view), read($, touches), $.clock.now(), read($, tab), read($, graph),
-      read($, overview), read($, offsets), read($, activity),
+      read($, overview), read($, offsets), read($, activity), read($, pulls),
     ])
+    const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
     const isGraph = page === 'graph'
     const px = (width - 4) * CELL.x
     const trees = now.status === 'ready' ? now.snapshot.trees : []
@@ -785,6 +901,9 @@ export const register: Register = on => {
           edited > 0 ? `修改 ${edited}` : '', untracked > 0 ? `新增 ${untracked}` : '',
         ].filter(Boolean).join(' ')
         const sync = tree.ahead === null || tree.behind === null ? '' : `↓${tree.behind} ↑${tree.ahead}`
+        const pull = pullOf(queried, tree)
+        // 小窗地方小，只写最要紧的一项。
+        const pullNote = pull === null ? '' : `PR ${pull.number} ${pullWords(pull)[0]?.text ?? ''}`
         return {
           key: tree.path, left, title: labelOf(tree), side: brief(tree.committedAt),
           age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
@@ -792,7 +911,7 @@ export const register: Register = on => {
             file: baseName(live.file) || live.label, added: burst?.added ?? 0, removed: burst?.removed ?? 0,
           },
           note: live !== null ? ''
-            : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), sync, tree.subject]
+            : [tree.isMissing ? '目录已丢失' : tree.problem ?? (state || '✓ 干净'), pullNote, sync, tree.subject]
               .filter(Boolean).join(' · '),
           noteColor: live !== null ? 'claude' : isBad ? 'error' : tree.total > 0 ? 'warning' : null,
           isLive: live !== null, isStrong: isCurrent,
@@ -934,15 +1053,17 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE.id }, async ($, e) => {
-    const { Box, Text, Button, Input, Select } = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Link, Select } = $.ui.resolve(e)
     const { Client } = $.ui.resolve(e) as ElementTable<'desktop'>
     const [now, openPath, saved, others, picked, isAdding, marks, events, clock,
-      openTab, history, opened, map, at, isPicking, shifts] = await Promise.all([
+      openTab, history, opened, map, at, isPicking, shifts, asked, isWatching] = await Promise.all([
       read($, view), read($, expanded), read($, repos), read($, known),
       read($, selected), read($, adding), read($, touches), read($, activity), $.clock.now(),
       read($, tab), read($, graph), read($, openCommit),
       read($, overview), read($, offsets), read($, picking), read($, moves),
+      read($, pulls), read($, watching),
     ])
+    const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
     const isTerminal = e.surface === 'terminal'
     const trees = now.status === 'ready' ? now.snapshot.trees : []
     const dirty = trees.filter(one => one.total > 0).length
@@ -1329,6 +1450,43 @@ export const register: Register = on => {
       </Box>
     )
 
+    /** PR 编号可点开网页；没有 PR 的分支不占这一行。 */
+    const pullRow = (tree: Tree) => {
+      const pull = pullOf(queried, tree)
+      if (pull === null) return null
+      return textRow(
+        <Text size="caption" tabular wrap="truncate-end">
+          <Link href={pull.url} label={`PR ${pull.number}`} />
+          {pullWords(pull).map(one => (
+            <Text color={one.tone === 'inactive' ? undefined : one.tone} dimColor={one.tone === 'inactive'}>
+              {'  '}{one.text}
+            </Text>
+          ))}
+          <Text dimColor>{'  '}{pull.title}</Text>
+        </Text>,
+      )
+    }
+
+    /** 联网查询的开关，同时说明查到什么时候、为什么没查成。 */
+    const pullSwitch = () => {
+      const isStale = queried !== null && queried.problem !== null
+      const when = queried === null || queried.at === 0 ? '' : ago(queried.at, clock)
+      const text = !isWatching ? 'GitHub PR 状态：未开启。开启后用本机的 gh 联网查询'
+        : isStale ? `GitHub PR：${queried.problem}${when === '' ? '' : `（显示的是${when}的结果）`}`
+          : when === '' ? 'GitHub PR：正在查询…' : `GitHub PR：${when}更新`
+      return (
+        <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
+          <Box flexShrink={1} minWidth={0}>
+            <Text size="caption" dimColor={!isStale} color={isStale ? 'warning' : undefined} wrap="truncate-end">{text}</Text>
+          </Box>
+          <Box flexShrink={0}>
+            <Button key="pulls-switch" plain dimColor label={isWatching ? '关闭' : '开启'}
+              onPress={() => setWatching($, !isWatching)} />
+          </Box>
+        </Box>
+      )
+    }
+
     const row = (limb: Limb, order: number) => {
       const { tree, isLast } = limb
       if (tree === null) return trunkRow(limb)
@@ -1395,6 +1553,7 @@ export const register: Register = on => {
               <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - limb.depth * 3 - 30)}</Box>
               {meter(tree)}
             </Box>)}
+            {pullRow(tree)}
             {isExpanded && details(tree)}
           </Box>
           )}
@@ -1745,7 +1904,10 @@ export const register: Register = on => {
             {now.status !== 'empty' && tool('add', isAdding ? '取消' : '添加仓库',
               isAdding ? 'M4 4L12 12M12 4L4 12' : 'M8 3V13M3 8H13',
               () => update($, adding, was => !was))}
-            {tool('refresh', '刷新', 'M13 8A5 5 0 1 1 11.4 4.4M13 2.5V5.2H10.3', () => refresh($))}
+            {tool('refresh', '刷新', 'M13 8A5 5 0 1 1 11.4 4.4M13 2.5V5.2H10.3', () => {
+              void loadPulls($, true).catch(() => undefined)
+              return refresh($)
+            })}
           </Box>
         </Box>
         {isAdding && now.status !== 'empty' && addField}
@@ -1801,6 +1963,7 @@ export const register: Register = on => {
             )}
           </Box>
         )}
+        {openTab === 'trees' && trees.length > 0 && pullSwitch()}
         {openTab === 'trees' && recent.length > 0 && (
           <Box flexDirection="column" gap={GAP.tight}>
             <Text size="caption" weight="semibold" dimColor>最近活动</Text>

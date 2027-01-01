@@ -44,6 +44,11 @@ const history = (limit: number) => Array.from({ length: Math.min(limit, 150) }, 
   `提交 ${i}`,
 ].join('\x1f')).join(Z) + Z
 
+/** gh 的回答；函数可以按需要改写，null 表示没装 */
+export const gh: { answer: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | null } = { answer: null }
+/** 推送过的分支 */
+export const remote = { refs: 'refs/remotes/origin/main m1\nrefs/remotes/origin/fix/歌词 f1\n' }
+
 export function engine(on: any, isRepo: boolean, projects: Record<string, unknown> = {}) {
   const seen: string[][] = []
   const store = new Map<string, unknown>()
@@ -71,6 +76,10 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
   on('process.run', (_: unknown, e: any) => {
     const argv: string[] = [...e.argv]
     seen.push(argv)
+    if (argv[0]?.endsWith('gh')) {
+      if (gh.answer === null) throw new Error('ENOENT')
+      return { value: { ...gh.answer(argv), isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const ok = (stdout: string) =>
       ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const line = argv.slice(4).join(' ')
@@ -83,6 +92,8 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
     if (line.startsWith('symbolic-ref')) return ok('origin/main\n')
     if (line.startsWith('rev-parse --show-toplevel')) return ok('D:/仓库 一/app\n')
     if (line.startsWith('rev-parse')) return ok('ddddddd4\n')
+    if (line.startsWith('remote -v')) return ok('origin\thttps://github.com/me/app.git (fetch)\norigin\thttps://github.com/me/app.git (push)\n')
+    if (argv.at(-1) === 'refs/remotes') return ok(remote.refs)
     if (line.startsWith('for-each-ref')) return ok(refs)
     if (line.startsWith('log --topo-order -n')) {
       return ok(history(150).split(Z).filter(Boolean).map(one => {
