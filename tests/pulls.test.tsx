@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { engine, gh, pane, panes, passTime, remote, settle, start } from './engine'
+import { engine, gh, pane, panes, passTime, remote, seat, settle, start } from './engine'
 import {
   askArgs, CALM_MS, comparePulls, explain, FEW, keyOf, mainRemote, MANY, parseAnswer, parseRemotes, pullOf, remoteBranches,
   SOON_MS, waitFor,
@@ -90,6 +90,7 @@ test('同名分支太多时认得出没看全，再多看一些', () => {
 
 test('面板：自己的 PR 被别人的同名分支挤到后面时，会再查一次找出来', async ($, on) => {
   remote.ab = '+0 -0'
+  seat.at = 'D:/仓库 一/app-fix'
   engine(on, true)
   const others = Array.from({ length: FEW }, () => raw({ number: 99, headRepositoryOwner: { login: 'stranger' } }))
   gh.answer = argv => ({
@@ -100,7 +101,7 @@ test('面板：自己的 PR 被别人的同名分支挤到后面时，会再查�
   const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' }) as any
   await ui.press({ key: 'pulls-switch' })
   await settle()
-  expect(await ui.find({ type: 'Text', text: /检查正在跑/ })).toBeDefined()
+  expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toContain('检查正在跑')
   await ui.press({ key: 'pulls-switch' })
   await ui.unmount()
   gh.answer = null
@@ -168,6 +169,7 @@ test('gh 的报错换成看得懂的话', () => {
 
 test('面板：默认不联网；开启后显示状态并记住，断网留着上次结果，关闭后不再查', async ($, on) => {
   remote.ab = '+0 -0'
+  seat.at = 'D:/仓库 一/app-fix'
   const seen = engine(on, true)
   const asked = () => seen.filter(one => one[0]?.endsWith('gh')).length
   let state = 'PENDING'
@@ -179,7 +181,9 @@ test('面板：默认不联网；开启后显示状态并记住，断网留着�
   await settle()
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane('dock'), surface }) as any
+    // 终端写成文字，其他界面写在枝条图里。
     const has = async (text: RegExp) => (await ui.find({ type: 'Text', text })) !== undefined
+      || text.test(JSON.stringify(await ui.findAll({ type: 'Svg' })))
     const refresh = async () => { await ui.press({ key: 'refresh' }); await settle() }
     const before = asked()
     await refresh()
@@ -192,19 +196,20 @@ test('面板：默认不联网；开启后显示状态并记住，断网留着�
     expect(asked()).toBe(before + 1)
     expect(await has(/检查正在跑/)).toBe(true)
     expect(await has(/刚刚更新/)).toBe(true)
+    expect((await ui.find({ type: 'Link' }) as any).props.label).toBe('PR 6')
     // 没推送过的分支名不在请求里。
     expect(seen.filter(one => one[0]?.endsWith('gh')).at(-1)?.filter(one => /^b\d+=/.test(one))).toEqual(['b0=fix/歌词'])
 
     state = 'SUCCESS'
     await refresh()
-    expect(await has(/^可以合并$/)).toBe(true)
+    expect(await has(/可以合并/)).toBe(true)
     expect(await has(/PR 6 检查通过/)).toBe(true)
 
     isDown = true
     passTime(120_000)
     await refresh()
     expect(await has(/连不上 GitHub.*2 分钟前的结果/)).toBe(true)
-    expect(await has(/^可以合并$/)).toBe(true)
+    expect(await has(/可以合并/)).toBe(true)
     isDown = false
 
     await ui.press({ key: 'pulls-switch' })
@@ -221,6 +226,7 @@ test('面板：默认不联网；开启后显示状态并记住，断网留着�
 })
 
 test('没装 gh 时说明原因，其余照常', async ($, on) => {
+  seat.at = 'D:/仓库 一/app-fix'
   gh.answer = null
   engine(on, true)
   await $.session.start(start)

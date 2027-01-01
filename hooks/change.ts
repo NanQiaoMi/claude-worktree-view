@@ -1,5 +1,3 @@
-import { arrange } from './limbs'
-import type { Limb } from './limbs'
 import type { Moves, Snapshot, Tree } from '../types'
 
 export const NO_MOVES: Moves = { came: [], gone: [] }
@@ -16,9 +14,8 @@ export function noteMoves(moves: Moves, before: Snapshot, after: Snapshot, now: 
   const has = (list: readonly Tree[], path: string) => list.some(one => one.path === path)
   const came = after.trees.filter(one => !has(before.trees, one.path))
     .map(one => ({ path: one.path, at: now, step: 0 }))
-  const gone = before.trees.flatMap((tree, index) => has(after.trees, tree.path) ? [] : [{
-    tree: { ...tree, isCurrent: false }, index, at: now,
-    children: before.trees.filter(one => one.parent === tree.path).map(one => one.path),
+  const gone = before.trees.flatMap(tree => has(after.trees, tree.path) ? [] : [{
+    tree: { ...tree, isCurrent: false }, at: now,
   }])
   if (came.length + gone.length === 0) return moves
   return {
@@ -35,20 +32,4 @@ export function advanceMoves(moves: Moves, now: number): Moves {
   const isSame = gone.length === moves.gone.length && came.length === moves.came.length
     && came.every((one, at) => one.step === moves.came[at]?.step)
   return isSame ? moves : { came, gone }
-}
-
-/** 把刚移除的工作树放回原来的位置再排，播完之前其他行都不动。 */
-export function arrangeWithGone(trees: readonly Tree[], base: string | null, gone: Moves['gone']): Limb[] {
-  const left = gone.filter(one => !trees.some(tree => tree.path === one.tree.path))
-  if (left.length === 0) return arrange(trees, base)
-  const all = trees.map(tree => {
-    const parent = left.find(one => one.children.includes(tree.path))
-    return parent === undefined ? tree : { ...tree, parent: parent.tree.path }
-  })
-  for (const one of [...left].sort((a, b) => a.index - b.index)) all.splice(one.index, 0, one.tree)
-  const limbs = arrange(all, base)
-  const isTrunkGone = left.some(one => one.tree.path === limbs[0]?.tree?.path)
-  // 主干自己没了，或有哪一行因此接不上，就不播动画，直接显示现在的样子。
-  return isTrunkGone || limbs.filter(one => one.tree !== null).length !== all.length
-    ? arrange(trees, base) : limbs
 }

@@ -48,6 +48,8 @@ const history = (limit: number) => Array.from({ length: Math.min(limit, 150) }, 
 export const gh: { answer: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | null } = { answer: null }
 /** 面板是否开着 */
 export const panes = { isOpen: true }
+/** 会话在哪个工作树里 */
+export const seat = { at: 'D:/仓库 一/app' }
 /** 推送过的分支 */
 export const remote = { refs: 'refs/remotes/origin/main m1\nrefs/remotes/origin/fix/歌词 f1\n', ab: '+2 -1' }
 
@@ -55,7 +57,8 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
   const seen: string[][] = []
   const store = new Map<string, unknown>()
   on('command.register', () => ({ value: { command: 'worktree-panel' } }))
-  on('ui.open', () => { opened += 1; return { value: { isPlaced: true } } })
+  on('ui.open', () => { opened += 1; panes.isOpen = true; return { value: { isPlaced: true } } })
+  on('ui.close', (_: unknown, e: any) => { if (e.id === 'worktree-panel') { panes.isOpen = false } return { value: undefined } })
   on('ui.panes', () => ({ value: panes.isOpen ? [{ id: 'worktree-panel', title: '', isShown: true, isFocused: false, isPlaced: true }] : [] }))
   on('ui.message', () => ({}))
   on('clock.sleep', () => ({ value: undefined }))
@@ -66,7 +69,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
   on('ui.toast', () => ({ value: undefined }))
   on('clock.every', () => new Promise(() => {}))
   on('clock.now', () => ({ value: 1_800_000_000_000 + later }))
-  on('session.cwd', () => ({ value: isRepo ? 'D:/仓库 一/app' : 'D:/none' }))
+  on('session.cwd', () => ({ value: isRepo ? seat.at : 'D:/none' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   on('env.get', () => ({ value: 'C:/Users/me' }))
   on('fs.read', () => ({ value: JSON.stringify({ projects }) }))
@@ -92,7 +95,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
       return ok(LIST.split(Z + Z).filter(one => hidden === null || !one.startsWith(`worktree ${hidden}${Z}`)).join(Z + Z))
     }
     if (line.startsWith('symbolic-ref')) return ok('origin/main\n')
-    if (line.startsWith('rev-parse --show-toplevel')) return ok('D:/仓库 一/app\n')
+    if (line.startsWith('rev-parse --show-toplevel')) return ok(`${seat.at}\n`)
     if (line.startsWith('rev-parse')) return ok('ddddddd4\n')
     if (line === 'remote') return ok('origin\n')
     if (line.startsWith('remote -v')) return ok('origin\thttps://github.com/me/app.git (fetch)\norigin\thttps://github.com/me/app.git (push)\n')

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BAND, engine, hold, openCount, pane, settle, start } from './engine'
+import { BAND, engine, hold, openCount, pane, panes, settle, start } from './engine'
 import { addActivity, compareSnapshots, treeOf } from '../hooks/git'
 import type { Tree } from '../types'
 
@@ -13,13 +13,20 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane('dock'), surface })
-    for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /暂存 2/, /新增 1/, /已锁定/, /干净/]) {
+    // 其他分支默认收成一行，展开后才列出来。
+    if (surface === 'terminal') {
+      expect(await ui.find({ type: 'Text', text: /其他 2 个分支/ })).toBeDefined()
+      expect(await ui.find({ key: 'toggle:D:/仓库 一/app-fix' })).toBeUndefined()
+      await ui.press({ key: 'others' })
+    }
+    for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /已锁定/, /干净/, /这是主分支/]) {
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
     await ui.press({ key: 'toggle:D:/仓库 一/app-fix' })
     // 桌面端的详情逐行淡入，等它播放完。
     const at = surface === 'desktop' ? { in: 'unfold:D:/仓库 一/app-fix' } : {}
     if (surface === 'desktop') await (ui as any).advance(1000)
+    for (const text of [/暂存 2/, /新增 1/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
     for (const text of [/2 个提交待推送，1 个提交待拉取/, /已 暂存\.ts/, /^new\.ts$/, /新 文件\.md/]) {
       expect(await ui.find({ type: 'Text', text, ...at })).toBeDefined()
     }
@@ -52,6 +59,7 @@ test('Claude 编辑文件时，对应的分支和文件实时点亮', async ($, 
     const hasClient = surface === 'terminal' || surface === 'desktop'
     const ui = await $.ui.mount({ ...pane('dock'), surface })
     expect(await ui.find({ type: 'Text', text: /1 个正在修改/ })).toBeDefined()
+    if (surface === 'terminal') await ui.press({ key: 'others' })
     if (hasClient) {
       if (surface === 'terminal') {
         expect(await ui.find({ key: 'node:D:/仓库 一/app-fix' })).toBeDefined()
@@ -73,6 +81,7 @@ test('Claude 编辑文件时，对应的分支和文件实时点亮', async ($, 
     ...pane('dock'), surface: 'mobile', props: { ...pane('dock').props, bodyColumns: 90 },
   })
   expect(await after.find({ type: 'Text', text: /Claude 刚改过 已 暂存\.ts/ })).toBeDefined()
+  await after.press({ key: 'toggle:D:/仓库 一/app-fix' })
   const shown = JSON.stringify((await after.findAll({ type: 'Text' })).map((one: any) => one.text))
   expect(shown).toContain('+12')
   await after.unmount()
@@ -110,13 +119,36 @@ test('不在仓库里时自动显示用过的仓库，状态条可打开面板',
   await $.session.start(start)
   await settle()
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    panes.isOpen = false
     const band = await $.ui.mount({ ...BAND, surface } as any)
-    expect(await band.find({ type: 'Text', text: /app · 3 个工作树 · 1 个有改动/ })).toBeDefined()
+    expect(await band.find({ type: 'Text', text: /^fix\/歌词$/ })).toBeDefined()
     const before = openCount()
     await band.press({ key: 'open-pane' })
+    await settle()
     expect(openCount()).toBe(before + 1)
+    // 同一个按钮再按一次就关掉。
+    expect((await band.find({ key: 'open-pane' }) as any).props.label).toBe('关闭面板')
+    await band.press({ key: 'open-pane' })
+    await settle()
+    expect([openCount(), panes.isOpen]).toEqual([before + 1, false])
+    expect((await band.find({ key: 'open-pane' }) as any).props.label).not.toBe('关闭面板')
     await band.unmount()
   }
+})
+
+test('面板右上角能关闭面板', async ($, on) => {
+  engine(on, true)
+  await $.session.start(start)
+  await settle()
+  for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+    panes.isOpen = true
+    const ui = await $.ui.mount({ ...pane('dock'), surface })
+    await ui.press({ key: 'close-pane' })
+    await settle()
+    expect(panes.isOpen).toBe(false)
+    await ui.unmount()
+  }
+  panes.isOpen = true
 })
 
 test('不在仓库里时给出提示，并能添加仓库', async ($, on) => {

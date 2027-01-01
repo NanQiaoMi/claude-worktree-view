@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { engine, gh, pane, remote, settle, start } from './engine'
+import { engine, gh, openCount, pane, remote, seat, settle, start } from './engine'
 import { progressOf, vineBlots, vineCells, vineSvg } from '../hooks/vine'
 import type { Pull, Pulls, Tree } from '../types'
 
@@ -106,23 +106,43 @@ test('终端和小窗的画法', () => {
   expect(text({ checks: 'fail' })).toBe('◆━●━●━●━✕┄●┄◇')
   expect(text({ state: 'merged', checks: null, review: null })).toBe('◆━●━●━●━·━·━◆')
   for (const over of [{ checks: 'wait' }, { checks: 'fail' }, { state: 'merged' }, { state: 'closed' }] as const) {
-    const blots = vineBlots(look(over), 2)
-    expect(blots.length).toBeLessThan(90)
+    const { art: blots, flow } = vineBlots(look(over), 2, 300)
+    expect(flow.path.at(-1)?.[0]).toBe(flow.at[0])
+    expect(blots.length).toBeLessThan(600)
     expect(blots.flatMap(one => one.slice(0, 4)).every(one => Number.isFinite(one) && Number(one) >= 0)).toBe(true)
   }
 })
 
 test('四种界面和小窗都画出推送进度；有新提交没推送时写明', async ($, on) => {
   remote.ab = '+2 -1'
+  seat.at = 'D:/仓库 一/app-fix'
   gh.answer = null
   engine(on, true)
   await $.session.start(start)
   await settle()
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane('dock'), surface }) as any
-    expect(await ui.find({ type: 'Text', text: /2 个提交还没推送/ })).toBeDefined()
-    if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /◆━●━◉/ })).toBeDefined()
-    else expect((await ui.findAll({ type: 'Svg' })).some((one: any) => /推送进度：第 2 步/.test(JSON.stringify(one)))).toBe(true)
+    if (surface === 'terminal') {
+      expect(await ui.find({ type: 'Text', text: /◆━●━◉/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /2 个提交还没推送/ })).toBeDefined()
+    } else expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toContain('推送进度：第 2 步，共 2 步，2 个提交还没推送')
     await ui.unmount()
   }
+  // 小窗只画当前分支：枝条、现在这一步、收成一行的其他分支；点那一行会打开大面板并展开。
+  const ui = await $.ui.mount({
+    plugin: 'worktree-view', component: 'BesidePrompt', surface: 'desktop',
+    props: { maxColumns: 8, floatRows: 40, floatColumns: 90, isWorking: false, view: {} },
+  } as any) as any
+  await ui.resize({ in: 'float', columns: 42, rows: 13 })
+  for (const text of ['fix/歌词', '2 个提交还没推送', '其他 2 个分支']) {
+    expect(await ui.find({ type: 'Text', text, in: 'float' })).toBeDefined()
+  }
+  const opens = openCount()
+  await ui.pointer({ in: 'float', type: 'down', x: 5, y: 8, button: 'left' })
+  await settle()
+  expect(openCount()).toBe(opens + 1)
+  await ui.unmount()
+  const panel = await $.ui.mount({ ...pane('dock'), surface: 'desktop' }) as any
+  expect(await panel.find({ key: 'toggle:D:/仓库 一/lost' })).toBeDefined()
+  await panel.unmount()
 })

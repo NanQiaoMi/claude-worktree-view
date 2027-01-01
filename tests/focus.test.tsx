@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { arrange, limbCells, limbSvg } from '../hooks/limbs'
+import { othersText, splitTrees, tintsOf } from '../hooks/focus'
 import { marksSvg, overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
 import type { Tree } from '../types'
 import { engine, pane, settle, start } from './engine'
@@ -13,22 +13,27 @@ const tree = (path: string, over: Partial<Tree>): Tree => ({
 })
 
 
-test('主分支是主干，其他分支错开一级，从分支长出的再错一级', () => {
+test('突出当前分支，其他的按值不值得看排序', () => {
   const trees = [
-    tree('main', { isMain: true, ahead: 0 }),
-    tree('old', { behind: 9 }),
-    tree('child', { parent: 'new', ahead: 3 }),
-    tree('new', { behind: 1, ahead: 2 }),
+    tree('main', { isMain: true, ahead: 0, committedAt: 9 }),
+    tree('old', { committedAt: 1 }),
+    tree('dirty', { total: 2, committedAt: 2 }),
+    tree('here', { isCurrent: true, committedAt: 3 }),
+    tree('live', { total: 1, committedAt: 0 }),
   ]
-  const limbs = arrange(trees, 'origin/main')
-  expect(limbs.map(one => [one.tree?.path, one.depth])).toEqual([
-    ['main', 0], ['child', 2], ['new', 1], ['old', 1],
-  ])
-  expect(limbs.map(one => limbCells(one, '●').first.map(cell => cell.text).join('').trimEnd()))
-    .toEqual(['●', '│  ╭──●', '├──●', '╰──●'])
-  // 主分支没有工作树时仍有主干；没有主分支时以主目录为主干。
-  expect(arrange(trees.slice(1), 'origin/main')[0]?.tree).toBe(null)
-  expect(arrange(trees, null)[0]?.tree?.path).toBe('main')
+  const isLive = (one: Tree) => one.path === 'live'
+  const { focus, others } = splitTrees(trees, 'origin/main', isLive)
+  expect(focus?.path).toBe('here')
+  expect(others.map(one => one.path)).toEqual(['live', 'dirty', 'main', 'old'])
+  expect(othersText(others, isLive)).toBe('其他 4 个分支 · 2 个有改动 · 1 个正在修改')
+  // 看别的仓库时没有当前分支：选最值得看的，主分支和丢失的不抢先。
+  const away = trees.filter(one => !one.isCurrent)
+  expect(splitTrees(away, 'origin/main', () => false).focus?.path).toBe('dirty')
+  expect(splitTrees([tree('main', { total: 3 }), tree('a', { isMissing: true })], 'main', () => false).focus?.path).toBe('main')
+  expect(splitTrees([], null, () => false)).toEqual({ focus: null, others: [] })
+  // 主分支是橙色，其他颜色依次轮换；没有主分支时以主目录为准。
+  expect([...tintsOf(trees, 'origin/main').values()]).toEqual([0, 1, 2, 3, 4])
+  expect(tintsOf(trees, null).get('main')).toBe(0)
 })
 
 test('缩略图记下每条分支的起止，标出工作树', () => {
@@ -86,20 +91,7 @@ test('按住缩略图拖动：提交图跟着移动，没按住时不动', async
   await ui.unmount()
 })
 
-test('进场动画只在刚打开时带上；开始修改只换标记层，不动缩略图', () => {
-  const limb = arrange([tree('main', { isMain: true }), tree('a', { ahead: 2 })], 'main')[1]
-  if (limb === undefined) throw new Error('缺少枝条')
-  const look = { isLive: false, isCurrent: false, health: 'good' } as const
-  const still = limbSvg(limb, look)
-  expect(/class="(tk|br|nd|bu)"/.test(still)).toBe(false)
-  const entering = limbSvg(limb, { ...look, order: 1 })
-  expect(entering).toContain('class="br"')
-  // 每个分组都要闭合，否则整张图画不出来。
-  for (const svg of [still, entering, limbSvg(limb, { ...look, order: 1, isLive: true, isNew: true })]) {
-    expect(svg.match(/<g[ >]/g)?.length).toBe(svg.match(/<\/g>/g)?.length)
-  }
-  expect(limbSvg(limb, { ...look, isNew: true })).toContain('class="bu"')
-
+test('开始修改只换标记层，不动缩略图', () => {
   const map = summarize('D:/a', parseNodes('m 4 a b\nb 3 r\na 2 r\nr 1\n'), ['b'])
   const spot = (isLive: boolean) => [{ hash: 'b', isLive, isCurrent: false }]
   expect(marksSvg(map, 400, spot(true), null, false)).toContain('class="w"')
