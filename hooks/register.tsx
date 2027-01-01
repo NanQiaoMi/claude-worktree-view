@@ -24,7 +24,7 @@ import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
 } from './overview'
 import {
-  askArgs, comparePulls, explain, mainRemote, parseAnswer, pullOf, pullWords, readPushed, remoteBranches, waitFor,
+  askArgs, comparePulls, explain, mainRemote, MANY, parseAnswer, pullOf, pullWords, readPushed, remoteBranches, waitFor,
 } from './pulls'
 import { SHIFT_ROWS } from './shift'
 import type { ShiftProps } from './shift'
@@ -85,7 +85,7 @@ const openCommit = atom({ plugin: 'worktree-view', key: 'openCommit' } as const,
 const overview = atom({ plugin: 'worktree-view', key: 'overview' } as const,
   null as Overview | null, { shape: 'overview-2' })
 const pulls = atom({ plugin: 'worktree-view', key: 'pulls' } as const,
-  null as Pulls | null, { shape: 'pulls-1' })
+  null as Pulls | null, { shape: 'pulls-2' })
 const watching = atom({ plugin: 'worktree-view', key: 'watching' } as const, false)
 const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
   { trees: 0, graph: 0 }, { shape: 'offsets-1' })
@@ -161,6 +161,8 @@ const bursts = new Map<string, { added: number; removed: number; at: number }>()
 let ticks = 0
 /** 终端用侧栏；其他界面用悬浮小窗，不自动占一栏 */
 let isTerminalSession = false
+/** 只有桌面应用画得出小窗；其他界面只看面板开没开 */
+let hasFloat = false
 /** 拖动时位置来得很快：只处理最新的一个 */
 let nextMove: number | null = null
 let isMoving = false
@@ -346,7 +348,8 @@ async function loadPulls($: EngineInterface, isForced = false) {
     }
     const shown = await read($, view)
     if (shown.status !== 'ready') return
-    if (!(await read($, floating)) && !(await $.ui.panes()).some(one => one.id === PANE.id)) return
+    const isFloating = hasFloat && await read($, floating)
+    if (!isFloating && !(await $.ui.panes()).some(one => one.id === PANE.id)) return
     const { root, trees, base } = shown.snapshot
     const now = await $.clock.now()
     const { remotes, refs } = await readPushed(argv => $.process.run(argv, { timeoutMs: 20_000 }), root)
@@ -395,7 +398,14 @@ async function loadPulls($: EngineInterface, isForced = false) {
     if (ran.exitCode !== 0) return await fail(explain(ran.stderr))
     let answer
     try {
-      answer = parseAnswer(ran.stdout, branches, remotes.map(one => one.owner))
+      const owners = remotes.map(one => one.owner)
+      answer = parseAnswer(ran.stdout, branches, owners)
+      if (answer.unsure.length > 0) {
+        const more = await runGh($, askArgs(remote, answer.unsure, MANY))
+        if (more === null || more.exitCode !== 0) return await fail(explain(more?.stderr ?? ''))
+        const rest = parseAnswer(more.stdout, answer.unsure, owners, MANY)
+        answer = { ...rest, byBranch: { ...answer.byBranch, ...rest.byBranch } }
+      }
     } catch {
       return await fail('GitHub 返回的内容读不懂，稍后自动重试')
     }
@@ -775,6 +785,7 @@ export const register: Register = on => {
       if (ticks % 2 === 0) void loadPulls($).catch(() => undefined)
     })
     isTerminalSession = e.surface === 'terminal'
+    hasFloat = e.surface === 'desktop'
     for (const id of OLD_PANES) void $.ui.close({ id }).catch(() => undefined)
     void show($).catch(() => undefined)
     // 项目记录读不到时只是少了候选仓库，面板照常可用。

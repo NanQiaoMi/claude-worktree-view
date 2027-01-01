@@ -1,8 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { engine, gh, pane, passTime, remote, settle, start } from './engine'
+import { engine, gh, pane, panes, passTime, remote, settle, start } from './engine'
 import {
-  askArgs, CALM_MS, comparePulls, explain, mainRemote, parseAnswer, parseRemotes, pullOf, pullWords, remoteBranches,
+  askArgs, CALM_MS, comparePulls, explain, FEW, keyOf, mainRemote, MANY, parseAnswer, parseRemotes, pullOf, pullWords, remoteBranches,
   SOON_MS, waitFor,
 } from '../hooks/pulls'
 import type { Pull, Pulls, Tree } from '../types'
@@ -19,7 +19,7 @@ const pull = (over: Partial<Pull> = {}): Pull => ({
   review: null, isConflict: false, isSettling: false, head: 'h1', ...over,
 })
 const pulls = (one: Pull | null, over: Partial<Pulls> = {}): Pulls => ({
-  root: '/r', branches: { '/a': 'x' }, byBranch: one === null ? {} : { x: one }, at: 1, problem: null, ...over,
+  root: '/r', branches: { '/a\nx': 'x' }, byBranch: one === null ? {} : { x: one }, at: 1, problem: null, ...over,
 })
 const raw = (over: object = {}) => ({
   number: 6, title: '歌词', url: 'https://github.com/me/app/pull/6', state: 'OPEN', isDraft: false,
@@ -53,8 +53,10 @@ test('只查推送过的分支；没推送的分支名不发出去', () => {
     tree({ path: '/3', branch: 'fresh', upstream: 'origin/main' }),
     tree({ path: '/4', branch: 'local', upstream: 'origin/feat/renamed' }),
     tree({ path: '/5', branch: null }),
+    // 跟踪的是另一个本地分支。
+    tree({ path: '/6', branch: 'child', upstream: 'private-local' }),
   ], refs, remotes, 'origin/main')
-  expect([...found]).toEqual([['/1', 'pushed'], ['/4', 'feat/renamed']])
+  expect([...found]).toEqual([['/1\npushed', 'pushed'], ['/4\nlocal', 'feat/renamed']])
 })
 
 test('分支名当作变量传，不会混进查询语句', () => {
@@ -74,6 +76,53 @@ test('回答：只认自己的同名分支，还开着的优先', () => {
   expect(parseAnswer(answer(raw({ headRepositoryOwner: null })), ['x'], ['me']).byBranch).toEqual({})
   expect(parseAnswer(answer(raw({ commits: { nodes: [{ commit: { statusCheckRollup: null } }] } })), ['x'], ['me'])
     .byBranch.x?.checks).toBe(null)
+})
+
+test('同名分支太多时认得出没看全，再多看一些', () => {
+  const others = Array.from({ length: FEW }, () => raw({ headRepositoryOwner: { login: 'stranger' } }))
+  expect(parseAnswer(answer(...others), ['x'], ['me']).unsure).toEqual(['x'])
+  expect(parseAnswer(answer(...others.slice(1), raw()), ['x'], ['me']).unsure).toEqual([])
+  expect(parseAnswer(answer(...others.slice(1), raw({ state: 'CLOSED' })), ['x'], ['me']).unsure).toEqual(['x'])
+  expect(parseAnswer(answer(...others), ['x'], ['me'], MANY).unsure).toEqual([])
+  const args = askArgs({ name: 'origin', host: 'github.com', owner: 'me', repo: 'app' }, ['x'], MANY)
+  expect(args.find(one => one.startsWith('query='))).toContain('first:100')
+})
+
+test('面板：自己的 PR 被别人的同名分支挤到后面时，会再查一次找出来', async ($, on) => {
+  engine(on, true)
+  const others = Array.from({ length: FEW }, () => raw({ number: 99, headRepositoryOwner: { login: 'stranger' } }))
+  gh.answer = argv => ({
+    exitCode: 0, stderr: '', stdout: answer(...others, ...(argv.some(one => one.includes('first:100')) ? [raw()] : [])),
+  })
+  await $.session.start(start)
+  await settle()
+  const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' }) as any
+  await ui.press({ key: 'pulls-switch' })
+  await settle()
+  expect(await ui.find({ type: 'Text', text: /检查中/ })).toBeDefined()
+  await ui.press({ key: 'pulls-switch' })
+  await ui.unmount()
+  gh.answer = null
+})
+
+test('终端没有小窗：面板关着就不查，打开才查', async ($, on) => {
+  const seen = engine(on, true)
+  const asked = () => seen.filter(one => one[0]?.endsWith('gh')).length
+  gh.answer = () => ({ exitCode: 0, stderr: '', stdout: answer(raw()) })
+  await $.session.start({ ...start, surface: 'terminal' })
+  await settle()
+  const ui = await $.ui.mount({ ...pane('dock'), surface: 'terminal' }) as any
+  panes.isOpen = false
+  await ui.press({ key: 'pulls-switch' })
+  await settle()
+  expect(asked()).toBe(0)
+  panes.isOpen = true
+  await ui.press({ key: 'refresh' })
+  await settle()
+  expect(asked()).toBe(1)
+  await ui.press({ key: 'pulls-switch' })
+  await ui.unmount()
+  gh.answer = null
 })
 
 test('刷新间隔：检查中和刚推送时勤，出错时逐次放慢，额度不足时等恢复', () => {
@@ -98,6 +147,9 @@ test('显示：各种状态的说法；合并后分支又有新提交就不再�
   expect(pullOf(merged, tree({ head: 'h2' }))).toBe(null)
   expect(pullOf(pulls(pull()), tree({ head: 'h2' }))?.number).toBe(6)
   expect(pullOf(null, tree({}))).toBe(null)
+  // 同一个工作树换了分支：不能沿用上一个分支的结果。
+  expect(pullOf(pulls(pull({ checks: 'pass' })), tree({ branch: 'other' }))).toBe(null)
+  expect(keyOf(tree({}))).toBe('/a\nx')
 })
 
 test('活动：写出检查、审查、合并的变化；第一次查到的不算', () => {

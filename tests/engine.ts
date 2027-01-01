@@ -46,6 +46,8 @@ const history = (limit: number) => Array.from({ length: Math.min(limit, 150) }, 
 
 /** gh 的回答；函数可以按需要改写，null 表示没装 */
 export const gh: { answer: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | null } = { answer: null }
+/** 面板是否开着 */
+export const panes = { isOpen: true }
 /** 推送过的分支 */
 export const remote = { refs: 'refs/remotes/origin/main m1\nrefs/remotes/origin/fix/歌词 f1\n' }
 
@@ -54,7 +56,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
   const store = new Map<string, unknown>()
   on('command.register', () => ({ value: { command: 'worktree-panel' } }))
   on('ui.open', () => { opened += 1; return { value: { isPlaced: true } } })
-  on('ui.panes', () => ({ value: [{ id: 'worktree-panel', title: '', isShown: true, isFocused: false, isPlaced: true }] }))
+  on('ui.panes', () => ({ value: panes.isOpen ? [{ id: 'worktree-panel', title: '', isShown: true, isFocused: false, isPlaced: true }] : [] }))
   on('ui.message', () => ({}))
   on('clock.sleep', () => ({ value: undefined }))
   on('ui.scroll', (_: unknown, e: any) => {

@@ -141,7 +141,7 @@ export type Pull = {
 
 export type Pulls = {
   root: string
-  /** 工作树路径 → GitHub 上的分支名；没推送过的不在里面 */
+  /** 工作树路径和本地分支名 → GitHub 上的分支名；没推送过的不在里面 */
   branches: Record<string, string>
   byBranch: Record<string, Pull>
   /** 上次成功查到的时间，还没成功过为 0 */
