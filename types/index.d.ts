@@ -67,7 +67,7 @@ export type Activity = {
 /** 刚新增、刚移除的工作树，只用来播放动画；移除的保留原来的位置和从它长出的分支 */
 export type Moves = {
   came: { path: string; at: number; step: number }[]
-  gone: { tree: Tree; index: number; children: string[]; at: number }[]
+  gone: { tree: Tree; at: number }[]
 }
 
 export type Ref = { kind: 'branch' | 'remote' | 'tag'; name: string }
@@ -180,6 +180,10 @@ declare module 'claude-code' {
       /** 小窗里两个页面各自滚到第几行 */
       /** 小窗是否显示 */
       floating: boolean
+      /** 大面板现在开着吗；按钮据此写「打开」还是「关闭」 */
+      paneOpen: boolean
+      /** 其他分支展开了没有 */
+      unfolded: boolean
       /** 提交图是否处于「点选看改动」方式；否则是滚轮滚动 */
       picking: boolean
       offsets: Shaped<{ trees: number; graph: number }>

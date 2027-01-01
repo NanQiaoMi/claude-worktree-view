@@ -30,12 +30,12 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
     await at('down', x, y)
     await at('up', x, y)
   }
-  // 色块要够描出曲线，又不能超过一棵树的上限。
+  // 色块数要有上限。
   const blots = async () => (await ui.findAll({ type: 'Box', in: 'float' })).length
-  expect(await has('fix/歌词')).toBe(true)
-  expect(await blots() > 30).toBe(true)
+  // 只突出当前分支，其他的收成一行。
+  expect([await has('main'), await has('fix/歌词'), await has(/其他 2 个分支/)]).toEqual([true, false, true])
 
-  await click(9, 0)
+  await click(11, 0)
   expect([await has('提交 0'), await has('提交 5'), await has('提交 6')]).toEqual([true, true, false])
   expect(await blots() < 600).toBe(true)
 
@@ -45,8 +45,8 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
   await ui.advance(80)
   const [early] = await lines()
   await ui.advance(1500)
-  expect(await lines()).toEqual([8])
-  expect(early > 0 && early < 8).toBe(true)
+  expect(await lines()).toEqual([10])
+  expect(early > 0 && early < 10).toBe(true)
 
   // 向上拖三格正好两条（每条一格半）。
   await at('down', 5, 9)
@@ -91,8 +91,6 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
   }
 })
 
-test('工作树少时行距放宽但有上限，剩下的地方留给最近活动', async () => {
-  expect(fitRows('trees', 13, 9)).toEqual({ visible: 5, rowPx: 36 })
-  expect(fitRows('trees', 13, 4)).toEqual({ visible: 4, rowPx: 44 })
-  expect(fitRows('trees', 13, 2)).toEqual({ visible: 2, rowPx: 44 })
+test('小窗里提交图的行距占满高度', () => {
+  expect(fitRows(13)).toEqual({ visible: 8, rowPx: 22 })
 })

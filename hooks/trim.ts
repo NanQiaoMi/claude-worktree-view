@@ -18,16 +18,6 @@ export function meterSvg({ behind, ahead }: Reach, from: Reach = { behind: 0, ah
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${METER.width}" height="${METER.height}" viewBox="0 0 ${METER.width} ${METER.height}"><style>.l,.g{animation:g .7s cubic-bezier(.2,.7,.2,1)}@keyframes g{0%{x:var(--x);width:var(--w)}}@media(prefers-reduced-motion:reduce){.l,.g{animation:none}}</style><linearGradient id="a"><stop stop-color="#3f9a5c"/><stop offset="1" stop-color="#6cc088"/></linearGradient>${bar(behind, from.behind, true)}${bar(ahead, from.ahead, false)}</svg>`
 }
 
-const mark = (inside: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="14" viewBox="0 0 18 14">${inside}</svg>`
-
-/** 图例：小图形配短词 */
-export const LEGEND = [
-  { text: '领先', source: mark(`<path d="M1 7H17" stroke="${TINTS[1]}" stroke-width="2.2" stroke-linecap="round"/><circle cx="6" cy="7" r="2.6" fill="${TINTS[1]}"/><circle cx="12.5" cy="7" r="2.6" fill="${TINTS[1]}"/>`) },
-  { text: '未提交', source: mark('<path d="M9 13C4.2 9.4 5.2 3.6 9 1C12.8 3.6 13.8 9.4 9 13Z" fill="#E0A83A"/>') },
-  { text: '无新提交', source: mark(`<path d="M2 7H17" stroke="${TINTS[3]}" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 4.4"/>`) },
-] as const
-
 /** 圆点和上方枝条图的主干在同一条竖线上，高度正好是一行 */
 export const EVENT = { width: 26, height: 20 }
 const EVENT_TINTS = { edit: '#D9A441', commit: '#4FAE6E', move: '#8a8a85', switch: TINTS[0], added: '#4FAE6E', removed: '#D9534F', pull: TINTS[0] }

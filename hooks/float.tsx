@@ -18,8 +18,6 @@ export type FloatRow = {
   isStrong: boolean
   /** 正在修改：第二行改为显示文件和本轮行数 */
   live: { file: string; added: number; removed: number } | null
-  /** 推送进度缩成的一小条，宽度单位是格 */
-  vine: { art: Blot[]; width: number } | null
 }
 export type FloatEvent = { word: string; color: string; branch: string; text: string; side: string }
 export type FloatProps = {
@@ -37,7 +35,10 @@ export type FloatProps = {
   hint: string
   /** 页签行以下一共多少格高 */
   area: number
-  /** 工作树少时，用最近活动填满剩下的地方 */
+  /** 当前分支下面：现在这一步的说明，和收成一行的其他分支；top 是离页签行多远 */
+  step: { text: string; color: string | null; top: number } | null
+  others: { text: string; top: number } | null
+  /** 剩下的地方放最近活动 */
   recent: FloatEvent[]
   /** 有几个工作树正在被修改 */
   busy: number
@@ -67,8 +68,8 @@ type Motion = {
 type State = { grip: { y: number; offset: number } | 'bar' | null; over: string | null; motion: Motion }
 
 const TABS = [
-  { act: 'trees', label: '工作树', from: 0, to: 6 },
-  { act: 'graph', label: '提交图', from: 8, to: 14 },
+  { act: 'trees', label: '当前分支', from: 0, to: 8 },
+  { act: 'graph', label: '提交图', from: 10, to: 16 },
 ] as const
 const TOOLS = [
   { act: 'expand', label: '展开', from: 10, to: 6 },
@@ -188,6 +189,8 @@ const Float: ClientModule<FloatProps, State> = (props, surface) => {
     const share = Math.max(0, Math.min(1, (y - head - thumb / 2) / (track - thumb)))
     surface.post({ act: 'jump', offset: Math.round(share * (props.total - visible)) })
   }
+  const isOthers = (y: number) => props.others !== null
+    && y >= head + props.others.top && y < head + props.others.top + 1
   const toolAt = (x: number, y: number) => y >= head ? undefined
     : TABS.find(one => x >= one.from && x < one.to)
       ?? TOOLS.find(one => x >= surface.columns - one.from && x < surface.columns - one.to)
@@ -201,6 +204,7 @@ const Float: ClientModule<FloatProps, State> = (props, surface) => {
     if (event.type === 'down') {
       const tool = toolAt(x, y)
       if (tool !== undefined) surface.post({ act: tool.act })
+      else if (isOthers(y)) surface.post({ act: 'others' })
       else if (y >= head && x >= surface.columns - 1.2 && canScroll) {
         surface.setState({ ...now, grip: 'bar' })
         jump(y)
@@ -211,7 +215,7 @@ const Float: ClientModule<FloatProps, State> = (props, surface) => {
       else if (now.grip !== null) scroll(now.grip.offset + Math.round((now.grip.y - y) / rowHeight))
       else {
         const isBar = canScroll && y >= head && y < head + track && x >= surface.columns - 1.2
-        const over = isBar ? 'bar' : toolAt(x, y)?.act ?? null
+        const over = isBar ? 'bar' : isOthers(y) ? 'others' : toolAt(x, y)?.act ?? null
         if (over !== now.over) surface.setState({ ...now, over })
       }
     }
@@ -301,18 +305,24 @@ const Float: ClientModule<FloatProps, State> = (props, surface) => {
         {props.rows.map((row, at) => (row.note !== '' || row.live !== null) && (
           <Box key={`${row.key}-note`} position="absolute" left={+(row.left + enter(at)).toFixed(2)} right={edge} height={1}
             top={at * rowHeight + pad + 1}>
-            {liveNote(row) ?? (
-              <Box gap={1} width="100%">
-                {row.vine !== null && (
-                  <Box position="relative" width={+row.vine.width.toFixed(2)} height={1} flexShrink={0}>{paint(row.vine.art)}</Box>
-                )}
-                <Box flexGrow={1} flexShrink={1} minWidth={0}>
-                  <Text wrap="truncate-end" dimColor={row.noteColor === null} color={row.noteColor ?? undefined}>{row.note}</Text>
-                </Box>
-              </Box>
-            )}
+            {liveNote(row) ?? <Text wrap="truncate-end" dimColor={row.noteColor === null} color={row.noteColor ?? undefined}>{row.note}</Text>}
           </Box>
         ))}
+        {props.step !== null && (
+          <Box position="absolute" top={props.step.top} left={0} right={0} height={1}>
+            <Text wrap="truncate-end" color={props.step.color ?? undefined} dimColor={props.step.color === null}>{props.step.text}</Text>
+          </Box>
+        )}
+        {props.others !== null && (
+          <Box position="absolute" top={props.others.top} left={0} right={0} height={1} gap={1}>
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Text wrap="truncate-end" color={state.over === 'others' ? 'claude' : undefined} dimColor={state.over !== 'others'}>{props.others.text}</Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Text color={state.over === 'others' ? 'claude' : undefined} dimColor={state.over !== 'others'}>›</Text>
+            </Box>
+          </Box>
+        )}
         </Box>
         {props.recent.length > 0 && (
           <Box position="absolute" top={below + 0.2} left={0} right={0} height={0.06} backgroundColor="promptBorder" />

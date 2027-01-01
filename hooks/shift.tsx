@@ -1,26 +1,22 @@
 import type { ClientModule } from 'claude-code'
-import { GAP, ROW, TITLE_ROW } from './space'
+import { GAP, TITLE_ROW } from './space'
 
-type Tone = 'success' | 'warning' | 'error'
+type Tone = 'success'
 export type ShiftProps = {
   /** in 是刚新增的一行，out 是刚移除的一行 */
   kind: 'in' | 'out'
   title: string
   note: string
-  chips: { text: string; color?: Tone }[]
 }
 
 const TICK_MS = 40
-/** 新增：等枝条快长到头，文字再从上到下淡入 */
+/** 新增：名字先淡入，说明晚一点 */
 const IN = { from: 7, lag: 2, last: 17 } as const
-/** 移除：文字先变淡，等枝条缩回去，整行再收起 */
+/** 移除：文字先变淡，整行再收起 */
 const OUT = { dim: 3, faint: 8, fold: 17, last: 24 } as const
-/** 移除的一行和下一行之间的距离（格），桌面端约 16 像素 */
-const PAD = 0.8
-export const SHIFT_ROWS = TITLE_ROW + ROW * 2
 
 /** 工作树那一行的文字：新增时淡入，移除时变淡后收起，只播一次。 */
-const Shift: ClientModule<ShiftProps, { step: number }> = ({ kind, title, note, chips }, surface) => {
+const Shift: ClientModule<ShiftProps, { step: number }> = ({ kind, title, note }, surface) => {
   const { Box, Text } = surface.elements
   const last = kind === 'in' ? IN.last : OUT.last
   if (surface.state === undefined) {
@@ -46,33 +42,20 @@ const Shift: ClientModule<ShiftProps, { step: number }> = ({ kind, title, note, 
     return stage === 1 ? { color: 'promptBorder' as const }
       : stage === 2 || isQuiet ? { dimColor: true } : { color }
   }
-  const row = (line: number, height: number, inside: unknown) => (
-    <Box height={height} flexShrink={0} alignItems="center" gap={GAP.item}>
-      {stageOf(line) > 0 && inside as never}
-    </Box>
-  )
   // 收起时先快后慢。
   const folded = kind === 'in' ? 0 : Math.max(0, (step - OUT.fold) / (OUT.last - OUT.fold))
-  const full = SHIFT_ROWS + (kind === 'in' ? 0 : PAD)
   return (
-    <Box flexDirection="column" overflow="hidden" height={+(full * (1 - folded) ** 2).toFixed(2)}>
-      {row(0, TITLE_ROW, [
-        <Box flexShrink={1} minWidth={0}>
-          <Text weight="semibold" wrap="truncate-end" {...tint(0)}>{title}</Text>
-        </Box>,
+    <Box overflow="hidden" alignItems="center" gap={GAP.item} height={+(TITLE_ROW * (1 - folded) ** 2).toFixed(2)}>
+      {stageOf(0) > 0 && <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end" {...tint(0)}>{title}</Text></Box>}
+      {stageOf(0) > 0 && (
         <Box flexShrink={0}>
           {kind === 'in' ? <Text size="caption" {...tint(0, 'success')}>新建</Text>
             : <Text size="caption" color="error">已移除</Text>}
-        </Box>,
-      ])}
-      {row(1, ROW, <Text size="caption" wrap="truncate-end" {...tint(1, undefined, true)}>{note}</Text>)}
-      {row(2, ROW, (
-        <Text size="caption" tabular wrap="truncate-end">
-          {chips.map((one, at) => (
-            <Text {...tint(2, one.color, one.color === undefined)}>{at > 0 ? '  ' : ''}{one.text}</Text>
-          ))}
-        </Text>
-      ))}
+        </Box>
+      )}
+      {stageOf(1) > 0 && (
+        <Box flexShrink={1} minWidth={0}><Text size="caption" wrap="truncate-end" {...tint(1, undefined, true)}>{note}</Text></Box>
+      )}
     </Box>
   )
 }

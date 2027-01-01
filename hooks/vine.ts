@@ -1,8 +1,8 @@
 import type { Pulls, Tree } from '../types'
 import { TINTS } from './graph'
-import { leavesOf } from './limbs'
-import { CELL, dot } from './mini'
-import type { Blot } from './mini'
+import { leavesOf } from './focus'
+import { dot, trace } from './mini'
+import type { Blot, Flow } from './mini'
 import { WAVE_CSS } from './overview'
 import { keyOf, pullOf } from './pulls'
 
@@ -49,7 +49,7 @@ export function progressOf(
     const found = stages.findIndex(one => one.state === 'now' || one.state === 'bad')
     return { stages, at: at ?? (found < 0 ? stages.length - 1 : found), tone, text, gap: tone === 'done' ? 0 : gap, leaves }
   }
-  const commit: Stage = { name: '提交', note: waiting, state: 'done' }
+  const commit: Stage = { name: '提交', note: total > 0 ? `${total} 未提交` : '', state: 'done' }
   const rest = isAsked ? ['PR', '检查', '审查', '合并'].map(todo) : []
 
   if (pull?.state === 'merged') {
@@ -61,7 +61,7 @@ export function progressOf(
   if (pull?.state === 'closed') {
     return finish([commit, done('已推送'), now(`PR ${pull.number}`, '已关闭'), ...['检查', '审查', '合并'].map(todo)], 'off', '已关闭')
   }
-  if (!hasCommit) return finish([now('提交', waiting || '还没有'), todo('推送'), ...rest], 'go', waiting || '还没有新提交')
+  if (!hasCommit) return finish([now('提交', total > 0 ? `${total} 未提交` : '还没有'), todo('推送'), ...rest], 'go', waiting || '还没有新提交')
   if (gap > 0 || !isPushed) {
     const note = gap > 0 ? `差 ${gap} 个` : isGone ? '远程已删除' : '还没推送'
     const text = gap > 0 ? `${gap} 个提交还没推送` : isGone ? '远程分支已删除' : '还没推送'
@@ -227,28 +227,55 @@ export function vineCells({ stages, at, tone }: Progress): { text: string; ink: 
   return cells
 }
 
-/** 小窗里的一小条有多宽，单位是像素 */
-export const MINI_PX = 66
-/** 小窗只能画色块：微微起伏的细线加几个点，没走到的部分断开。 */
-export function vineBlots({ stages, at, tone }: Progress, tint: number): Blot[] {
+/** 小窗里枝条占多高，单位是像素 */
+export const MINI_PX = 40
+/** 小窗只能画色块：同样从橙色主干长出，没走到的部分画成小点；flow 是流向现在这一步的光点。 */
+export function vineBlots(
+  { stages, at, tone }: Progress, tint: number, width: number,
+): { art: Blot[]; flow: Flow } {
   const color = tone === 'off' ? GREY : colorOf(tint)
-  const step = (MINI_PX - 8) / (STEPS - 1)
-  const middle = CELL.y / 2
-  const xOf = (i: number) => 4 + i * step
-  const yOf = (x: number) => Math.round((middle + Math.sin(((x - 4) / step) * Math.PI / 2) * 1.5) * 2) / 2
-  const blots: Blot[] = []
-  const end = xOf(stages.length - 1)
-  for (let x = 4; x < end; x += 2) {
-    const isPast = x < xOf(at)
-    if (isPast || Math.floor((x - 4) / 2) % 3 === 1) blots.push([x, yOf(x) - 0.75, isPast ? 2.25 : 1.5, 1.5, isPast ? color : GREY])
+  const isWhole = stages.length === STEPS
+  const root = { x: 6, y: MINI_PX - 8 }
+  const step = (width - 28) / STEPS
+  const spot = (i: number) => i < 0 ? root : {
+    x: Math.round(root.x + step * (i + 1)), y: i === STEPS - 1 ? root.y : i % 2 === 0 ? 14 : 10,
+  }
+  /** 从第 i - 1 步走到第 i 步的曲线上，走了 t 时的位置 */
+  const along = (i: number, t: number): [number, number] => {
+    const [p, q] = [spot(i - 1), spot(i)]
+    const u = 1 - t
+    const middle = (p.x + q.x) / 2
+    return [
+      +(u ** 3 * p.x + 3 * u * t * middle + t ** 3 * q.x).toFixed(2),
+      +(p.y * (u ** 3 + 3 * u * u * t) + q.y * (3 * u * t * t + t ** 3)).toFixed(2),
+    ]
+  }
+  const curve = (i: number) => {
+    const [p, q] = [spot(i - 1), spot(i)]
+    const middle = (p.x + q.x) / 2
+    return `M${p.x} ${p.y}C${middle} ${p.y} ${middle} ${q.y} ${q.x} ${q.y}`
+  }
+  const line = (d: string, stroke: string) => `<path d="${d}" stroke="${stroke}" stroke-width="2"/>`
+  const art = trace(
+    (isWhole ? line(`M2 ${root.y}L${Math.round(width - 4)} ${root.y}`, TRUNK) : '')
+      + stages.slice(0, at + 1).map((_, i) => line(curve(i), color)).join(''),
+    { x: width, y: MINI_PX },
+  )
+  for (let i = at + 1; i < stages.length; i += 1) {
+    for (const t of [0.2, 0.35, 0.5, 0.65, 0.8]) {
+      const [x, y] = along(i, t)
+      art.push([x - 0.75, y - 0.75, 1.5, 1.5, color])
+    }
   }
   stages.forEach((one, i) => {
-    const spot = { x: xOf(i), y: yOf(xOf(i)) }
-    if (one.state === 'todo') return blots.push(...dot(spot, 1.5, GREY))
-    if (one.state === 'skip') return blots.push(...dot(spot, 1.5, color))
-    if (one.state === 'bad') return blots.push(...dot(spot, 3.5, RED))
-    if (one.state === 'now') return blots.push(...dot(spot, 3.5, tone === 'off' ? GREY : TRUNK), ...dot(spot, 1, '#FFFFFF'))
-    return blots.push(...dot(spot, i === STEPS - 1 ? 3.5 : 2.5, i === STEPS - 1 ? GOLD : color))
+    const here = spot(i)
+    const isEnd = i === STEPS - 1
+    if (one.state === 'todo') art.push(...dot(here, 4, isEnd ? TRUNK : color), ...dot(here, 2.5, 'inverseText'))
+    else if (one.state === 'skip') art.push(...dot(here, 2, color))
+    else if (one.state === 'bad') art.push(...dot(here, 5, RED))
+    else if (one.state === 'now') art.push(...dot(here, 5, tone === 'off' ? GREY : TRUNK), ...dot(here, 2, 'inverseText'))
+    else art.push(...dot(here, isEnd ? 5 : 4, isEnd ? GOLD : color), ...(isEnd ? dot(here, 2, TRUNK) : []))
   })
-  return blots
+  const end = spot(at)
+  return { art, flow: { path: Array.from({ length: 16 }, (_, i) => along(at, i / 15)), at: [end.x, end.y] } }
 }
