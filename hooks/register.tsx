@@ -14,7 +14,7 @@ import {
   readSignature, rowCells, rowSvg, tintOf,
 } from './graph'
 import type { Cell, GraphRow } from './graph'
-import { othersText, splitTrees, tintsOf } from './focus'
+import { isTrunk, lightOf, othersText, splitTrees, tintsOf, trunkText } from './focus'
 import { CELL, fitRows, HEAD_ROWS, miniGraph } from './mini'
 import type { Blot, Flow } from './mini'
 import type { FloatEvent, FloatProps, FloatRow } from './float'
@@ -91,6 +91,7 @@ const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
 const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false)
 const floating = atom({ plugin: 'worktree-view', key: 'floating' } as const, true)
 const paneOpen = atom({ plugin: 'worktree-view', key: 'paneOpen' } as const, false)
+const paneSeen = atom({ plugin: 'worktree-view', key: 'paneSeen' } as const, false)
 const unfolded = atom({ plugin: 'worktree-view', key: 'unfolded' } as const, false)
 
 const FILE_COLOR: Record<string, 'success' | 'error' | 'warning'> = { A: 'success', D: 'error' }
@@ -133,13 +134,7 @@ export function liveOf(tree: Tree, touch: Touch | undefined, now: number): Live 
     : { label: '正在修改', file: tree.editedFile, at }
 }
 
-/** 圆点的颜色：最需要留意的状态优先。 */
-export function toneOf(tree: Tree) {
-  if (tree.isMissing || tree.problem !== null || tree.counts.conflict > 0) return 'error'
-  if (tree.isCurrent) return 'claude'
-  if (tree.branch === null || tree.total > 0) return 'warning'
-  return 'success'
-}
+const isBroken = (tree: Tree) => tree.isMissing || tree.problem !== null || tree.counts.conflict > 0
 
 function syncText(tree: Tree): string {
   if (tree.branch === null) return '游离状态：新提交不属于任何分支'
@@ -206,9 +201,11 @@ function isEntering(name: string, key: string, now: number): boolean {
 const stepOf = (tree: Tree, now: View, asked: Pulls | null): Progress | null =>
   now.status === 'ready' ? progressOf(tree, asked, now.snapshot.base, now.snapshot.remotes) : null
 /** 一行字说清一个工作树：先写出了什么问题，再写走到哪一步，都没有时写有没有改动 */
-const stateOf = (tree: Tree, progress: Progress | null) => tree.isMissing ? '目录已丢失'
+const stateOf = (tree: Tree, progress: Progress | null, base: string | null) => tree.isMissing ? '目录已丢失'
   : tree.problem ?? (tree.counts.conflict > 0 ? `冲突 ${tree.counts.conflict}`
-    : progress?.text ?? (tree.total > 0 ? `${tree.total} 个未提交` : '✓ 干净'))
+    : progress?.text ?? ([
+      isTrunk(tree, base) ? trunkText(tree) : '', tree.total > 0 ? `${tree.total} 个未提交` : '',
+    ].filter(Boolean).join(' · ') || '✓ 干净'))
 const TONES = { go: 'claude', bad: 'error', done: 'success', off: undefined } as const
 /** 已经推送、又没开启 PR 状态时没有要做的事，不必强调 */
 const toneText = (one: Progress) => one.tone === 'go' && one.stages[one.at]?.state === 'done' ? undefined : TONES[one.tone]
@@ -308,6 +305,14 @@ async function tidyMoves($: EngineInterface) {
   if (advanceMoves(had, now) !== had) await update($, moves, one => advanceMoves(one, now))
 }
 
+/** 切到别的标签页、或面板以别的方式关掉时没有通知，随刷新核对一次。 */
+async function seePane($: EngineInterface) {
+  const mine = (await $.ui.panes()).find(one => one.id === PANE.id)
+  const isSeen = mine?.isShown === true
+  if ((await read($, paneOpen)) !== (mine !== undefined)) await update($, paneOpen, () => mine !== undefined)
+  if ((await read($, paneSeen)) !== isSeen) await update($, paneSeen, () => isSeen)
+}
+
 async function refresh($: EngineInterface) {
   if (isRunning) {
     isStale = true
@@ -317,6 +322,7 @@ async function refresh($: EngineInterface) {
   try {
     do {
       isStale = false
+      await seePane($)
       await refreshOnce($)
       // 插件中途重载时等待会断掉，这里补上。
       await tidyMoves($)
@@ -584,10 +590,18 @@ async function rollPanel($: EngineInterface, by: number) {
   await moveGraph($, from + Math.sign(by) * Math.max(1, Math.round(Math.abs(by) / 2)), panelRows)
 }
 
+/** 面板实际画在第几行、一共动过几次：滚轮事件收到了、画面却没动时，靠它分得清 */
+const painted = { offset: 0, moves: 0 }
+let notedAt = 0
+
 async function note($: EngineInterface, kind: string, last: Record<string, number>) {
   const times = (probe[kind]?.times ?? 0) + 1
   probe[kind] = { times, last }
-  if (times === 1 || times % 20 === 0) await $.store.set('probe', { ...probe })
+  // 连着滚时一秒最多存一次。
+  const now = await $.clock.now()
+  if (times > 1 && now - notedAt < 1000) return
+  notedAt = now
+  await $.store.set('probe', { ...probe })
 }
 
 /** 小窗滚到某一行；提交图接近底部时接着加载。 */
@@ -672,13 +686,13 @@ async function open($: EngineInterface) {
   reaches.clear()
   climbs.clear()
   await $.ui.open(PANE)
-  await update($, paneOpen, () => true)
+  await seePane($)
   void refresh($)
 }
 
 async function shut($: EngineInterface) {
   await $.ui.close({ id: PANE.id })
-  await update($, paneOpen, () => false)
+  await seePane($)
 }
 
 async function toggle($: EngineInterface) {
@@ -824,8 +838,7 @@ export const register: Register = on => {
     hasFloat = e.surface === 'desktop'
     for (const id of OLD_PANES) void $.ui.close({ id }).catch(() => undefined)
     // 会话中途重载时面板可能一直开着。
-    const isLeft = (await $.ui.panes()).some(one => one.id === PANE.id)
-    await update($, paneOpen, () => isLeft)
+    await seePane($)
     void show($).catch(() => undefined)
     // 项目记录读不到时只是少了候选仓库，面板照常可用。
     void discover($).then(() => refresh($), () => undefined)
@@ -836,6 +849,7 @@ export const register: Register = on => {
   on('ui.close', { id: PANE.id }, async ($, e, next) => {
     const done = await next(e)
     await update($, paneOpen, () => false)
+    await update($, paneSeen, () => false)
     return done
   })
 
@@ -913,7 +927,8 @@ export const register: Register = on => {
 
   // 悬浮卡片只收文字、色块和交互模块，曲线由 mini.ts 描成细色块。
   on('ui.render', { component: 'BesidePrompt' }, async ($, e, next) => {
-    if (e.surface !== 'desktop' || !(await read($, floating))) return next(e)
+    // 面板正显示着同样的内容时不画；关掉面板就回来。
+    if (e.surface !== 'desktop' || !(await read($, floating)) || await read($, paneSeen)) return next(e)
     const { Box, Client } = $.ui.resolve(e)
     const width = Math.min(FLOAT_COLUMNS, e.props.floatColumns - 2)
     const height = Math.min(FLOAT_ROWS, Math.floor(e.props.floatRows))
@@ -928,13 +943,18 @@ export const register: Register = on => {
     const trees = now.status === 'ready' ? now.snapshot.trees : []
     const isLive = (tree: Tree) => liveOf(tree, marks[tree.path], clock) !== null
     const base = now.status === 'ready' ? now.snapshot.base : null
-    const { focus, others } = splitTrees(trees, base, isLive)
+    const steps = (tree: Tree) => stepOf(tree, now, queried)
+    const { focus, others } = splitTrees(trees, base, isLive, steps)
     const area = height - 2 - HEAD_ROWS
-    const progress = focus === null ? null : stepOf(focus, now, queried)
+    const progress = focus === null ? null : steps(focus)
+    // 主分支没有枝条，同一个位置写和远程差多少。
+    const trunk = focus !== null && !isBroken(focus) && isTrunk(focus, base) ? trunkText(focus) : ''
+    const step = progress !== null ? { text: progress.text, color: toneText(progress) ?? null }
+      : trunk !== '' ? { text: trunk, color: (focus?.toPush ?? 0) > 0 ? 'warning' : null } : null
     // 放不下枝条时只留文字。
     const vineRows = progress !== null && area >= 7 ? MINI_PX / CELL.y : 0
     const textTop = 2.3 + vineRows
-    const treeRows = textTop + (progress === null ? 0 : 1.2) + (others.length > 0 ? 1.2 : 0)
+    const treeRows = textTop + (step === null ? 0 : 1.2) + (others.length > 0 ? 1.2 : 0)
     const { visible, rowPx } = isGraph ? fitRows(height - 2) : { visible: 1, rowPx: Math.round(treeRows * CELL.y) }
     floatVisible = visible
     const commits = now.status === 'ready' && had?.root === now.snapshot.root ? had.commits : []
@@ -958,7 +978,7 @@ export const register: Register = on => {
       const vine = progress === null || vineRows === 0 ? null : vineBlots(progress, tintsOf(trees, base).get(focus.path) ?? 0, px)
       const down = 2.3 * CELL.y
       const row: FloatRow = {
-        key: focus.path, left: 0, title: labelOf(focus), side: brief(focus.committedAt), isStrong: true, isLive: live !== null,
+        key: focus.path, left: 0, title: labelOf(focus), side: [focus.isCurrent ? '' : '最近在用', brief(focus.committedAt)].filter(Boolean).join(' · '), isStrong: true, isLive: live !== null,
         age: live === null ? 0 : Math.max(0, Math.floor((clock - live.at) / 1000)),
         live: live === null ? null : {
           file: baseName(live.file) || live.label, added: burst?.added ?? 0, removed: burst?.removed ?? 0,
@@ -1004,12 +1024,11 @@ export const register: Register = on => {
     const props: FloatProps = {
       ...drawn, page, cell: { ...CELL }, rowHeight: rowPx / CELL.y, head: HEAD_ROWS,
       pad: isGraph ? (rowPx / CELL.y - 1) / 2 : 0.1,
-      step: isGraph || progress === null ? null
-        : { text: progress.text, color: toneText(progress) ?? null, top: +textTop.toFixed(2) },
+      step: isGraph || step === null ? null : { ...step, top: +textTop.toFixed(2) },
       others: isGraph || others.length === 0 ? null : {
-        text: othersText(others, isLive), top: +(textTop + (progress === null ? 0 : 1.2)).toFixed(2),
+        text: othersText(others, isLive, steps), top: +(textTop + (step === null ? 0 : 1.2)).toFixed(2),
       },
-      hint: now.status === 'empty' ? '还没有选择仓库，点「展开」添加'
+      hint: now.status === 'empty' ? '还没有选择仓库，点「面板」添加'
         : now.status === 'error' ? `读取失败：${now.message}` : count === 0 ? had?.problem ?? '正在读取…' : '',
       offset: from, count, total, visible, area, recent, busy: busy.length,
     }
@@ -1033,6 +1052,7 @@ export const register: Register = on => {
       const done = await next(e)
       void note($, 'wheel', {
         by: e.by, offset: e.offset, bodyRows: e.bodyRows, contentRows: e.contentRows, isKept: 'deny' in done ? 1 : 0,
+        drawn: painted.offset, moves: painted.moves,
       }).catch(() => undefined)
       return done
     }
@@ -1046,12 +1066,12 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const [now, marks, clock, page, isShown, isOpen, asked] = await Promise.all([
+    const [now, marks, clock, page, isShown, isOpen, asked, isSeen] = await Promise.all([
       read($, view), read($, touches), $.clock.now(), read($, tab), read($, floating),
-      read($, paneOpen), read($, pulls),
+      read($, paneOpen), read($, pulls), read($, paneSeen),
     ])
     // 小窗自身也能点和拖；这里再放一份，随时可用。
-    const isFloat = e.surface === 'desktop' && isShown && now.status === 'ready'
+    const isFloat = e.surface === 'desktop' && isShown && !isSeen && now.status === 'ready'
     const controls = (
       <Box gap="xs" flexShrink={0}>
         {isFloat && (
@@ -1066,11 +1086,11 @@ export const register: Register = on => {
           <Button key="band-down" plain dimColor label="▼"
             onPress={() => scrollTo($, from => from + floatVisible - 1)} />
         )}
-        {e.surface === 'desktop' && (
+        {e.surface === 'desktop' && !isSeen && (
           <Button key="band-float" label={isShown ? '收起小窗' : '显示小窗'}
             onPress={() => update($, floating, was => !was)} />
         )}
-        <Button key="open-pane" label={isOpen ? '关闭面板' : e.surface === 'desktop' ? '大面板' : '查看工作树'}
+        <Button key="open-pane" label={isOpen ? '关闭面板' : '打开面板'}
           onPress={() => toggle($)} />
       </Box>
     )
@@ -1100,17 +1120,22 @@ export const register: Register = on => {
     }
     // 只写当前分支和它走到哪一步；宽度不够时省略文字，不会压到右边的按钮。
     const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
-    const { focus } = splitTrees(trees, now.status === 'ready' ? now.snapshot.base : null, () => false)
+    const base = now.status === 'ready' ? now.snapshot.base : null
+    const { focus } = splitTrees(trees, base, () => false)
+    const progress = focus === null ? null : stepOf(focus, now, queried)
+    const state = focus === null ? '' : stateOf(focus, progress, base)
+    // 「已推送」说的是提交；还有没提交的改动时要一起写出来。
+    const unsaved = focus === null || focus.total === 0 || isBroken(focus) || state.includes('未提交') ? '' : ` · ${focus.total} 个未提交`
     return (
       <Box alignItems="center" justifyContent="space-between" gap="sm">
         <Box alignItems="center" gap="sm" flexShrink={1} minWidth={0} overflow="hidden">
-          {focus !== null && <Box flexShrink={0}><Text size="caption" color={toneOf(focus)}>●</Text></Box>}
+          {focus !== null && <Box flexShrink={0}><Text size="caption" color={lightOf(focus, progress, base)}>●</Text></Box>}
           <Box flexShrink={1} minWidth={0}>
             <Text size="caption" tabular wrap="truncate-end">
               {focus !== null ? <Text weight="medium">{labelOf(focus)}</Text>
                 : <Text dimColor>{now.status === 'loading' ? '正在读取工作树…'
                   : now.status === 'error' ? '工作树读取失败' : '工作树：还没有选择仓库'}</Text>}
-              {focus !== null && <Text dimColor>{'  '}{stateOf(focus, stepOf(focus, now, queried))}</Text>}
+              {focus !== null && <Text dimColor>{'  '}{focus.isCurrent ? '' : '最近在用 · '}{state}{unsaved}</Text>}
             </Text>
           </Box>
         </Box>
@@ -1131,6 +1156,7 @@ export const register: Register = on => {
       read($, pulls), read($, watching), read($, unfolded),
     ])
     const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
+    if (painted.offset !== e.props.scroll.offset) Object.assign(painted, { offset: e.props.scroll.offset, moves: painted.moves + 1 })
     const isTerminal = e.surface === 'terminal'
     isListWheel = openTab === 'graph' && (e.surface !== 'desktop' || isPicking)
     const trees = now.status === 'ready' ? now.snapshot.trees : []
@@ -1145,7 +1171,8 @@ export const register: Register = on => {
     const hot = trees.filter(one => lives.get(one.path) != null).length
     const base = now.status === 'ready' ? now.snapshot.base : null
     const isLive = (tree: Tree) => lives.get(tree.path) != null
-    const { focus, others: rest } = splitTrees(trees, base, isLive)
+    const steps = (tree: Tree) => stepOf(tree, now, queried)
+    const { focus, others: rest } = splitTrees(trees, base, isLive, steps)
     const tints = tintsOf(trees, base)
 
     const drawing = e.surface === 'terminal' ? null : $.ui.resolve(e) as ElementTable<'desktop'>
@@ -1332,8 +1359,8 @@ export const register: Register = on => {
     /** 以中线为主分支：左侧是落后，右侧是领先，长度在各工作树间可比。 */
     const meter = (tree: Tree) => {
       if (tree.ahead === null || tree.behind === null) return null
-      const base = now.status === 'ready' ? now.snapshot.base : null
-      if (tree.branch !== null && tree.branch === base) return null
+      // 主分支已经写明和远程差多少，不再画一遍。
+      if (isTrunk(tree, base) && trunkText(tree) !== '') return null
       if (tree.ahead === 0 && tree.behind === 0) {
         return <Text size="caption" dimColor>与 {base} 持平</Text>
       }
@@ -1476,7 +1503,7 @@ export const register: Register = on => {
             <Text size="caption" dimColor={!isStale} color={isStale ? 'warning' : undefined} wrap="truncate-end">{text}</Text>
           </Box>
           <Box flexShrink={0}>
-            <Button key="pulls-switch" plain dimColor label={isWatching ? '关闭' : '开启'}
+            <Button key="pulls-switch" plain dimColor label={isWatching ? '停用' : '开启'}
               onPress={() => setWatching($, !isWatching)} />
           </Box>
         </Box>
@@ -1488,6 +1515,7 @@ export const register: Register = on => {
       <Box gap={GAP.item} flexShrink={0}>
         {(cameStep(tree.path) ?? 0) > 0 && <Text size="caption" color="success">新建</Text>}
         {tree.isCurrent && <Text size="caption" color="claude">{isTight ? '当前' : '当前会话'}</Text>}
+        {tree === focus && !tree.isCurrent && <Text size="caption" dimColor>最近在用</Text>}
         {!isTight && tree.isLocked && <Text size="caption" dimColor>已锁定</Text>}
       </Box>
     )
@@ -1522,8 +1550,11 @@ export const register: Register = on => {
               <Link href={pull.url} label={`PR ${pull.number}`} />{'  '}<Text dimColor>{pull.title}</Text>
             </Text>,
           )}
-          {progress !== null ? vineOf(tree, progress) : tree.branch !== null && !tree.isMissing && tree.problem === null && textRow(
-            <Text size="caption" dimColor wrap="truncate-end">这是主分支，没有推送进度；切到别的分支就会画出来</Text>,
+          {progress !== null ? vineOf(tree, progress) : isTrunk(tree, base) && !tree.isMissing && tree.problem === null && textRow(
+            <Text size="caption" dimColor wrap="truncate-end">
+              主分支{trunkText(tree) !== '' && ' · '}
+              <Text color={(tree.toPush ?? 0) > 0 ? 'warning' : undefined}>{trunkText(tree)}</Text>
+            </Text>,
           )}
           {openPath === tree.path && details(tree)}
         </Box>
@@ -1559,7 +1590,7 @@ export const register: Register = on => {
       }
       const live = lives.get(tree.path) ?? null
       const progress = stepOf(tree, now, queried)
-      const isBad = toneOf(tree) === 'error'
+      const isBad = isBroken(tree)
       const isExpanded = openPath === tree.path
       return (
         <Box key={tree.path} flexDirection="column">
@@ -1577,7 +1608,7 @@ export const register: Register = on => {
             <Box alignItems="center" gap={GAP.item} flexShrink={0}>
               {!isExpanded && (
                 <Text size="caption" tabular color={isBad ? 'error' : progress === null ? undefined : toneText(progress)}
-                  dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress)}</Text>
+                  dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress, base)}</Text>
               )}
               {toggleOf(tree)}
             </Box>
@@ -1592,7 +1623,7 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
           <Box flexShrink={1} minWidth={0}>
-            <Text size="caption" dimColor tabular wrap="truncate-end">{othersText(rest, isLive)}</Text>
+            <Text size="caption" dimColor tabular wrap="truncate-end">{othersText(rest, isLive, steps)}</Text>
           </Box>
           <Box flexShrink={0}>
             <Button key="others" plain dimColor label={isUnfolded ? '收起' : '展开'}
@@ -1998,9 +2029,10 @@ export const register: Register = on => {
         {openTab === 'graph' && graphPage()}
         {openTab === 'trees' && focus !== null && (
           <Box flexDirection="column" gap={isTerminal ? 1 : GAP.item}>
-            {focusCard(focus)}
-            {rule}
-            {pullSwitch()}
+            <Box flexDirection="column">
+              {focusCard(focus)}
+              {pullSwitch()}
+            </Box>
             {rule}
             {othersBlock()}
           </Box>

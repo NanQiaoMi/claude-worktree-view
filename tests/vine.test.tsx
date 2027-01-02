@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { engine, gh, openCount, pane, remote, seat, settle, start } from './engine'
+import { BAND, engine, gh, openCount, pane, panes, remote, seat, settle, start } from './engine'
 import { progressOf, vineBlots, vineCells, vineSvg } from '../hooks/vine'
 import type { Pull, Pulls, Tree } from '../types'
 
@@ -114,6 +114,7 @@ test('终端和小窗的画法', () => {
 })
 
 test('四种界面和小窗都画出推送进度；有新提交没推送时写明', async ($, on) => {
+  panes.isOpen = false
   remote.ab = '+2 -1'
   seat.at = 'D:/仓库 一/app-fix'
   gh.answer = null
@@ -128,6 +129,9 @@ test('四种界面和小窗都画出推送进度；有新提交没推送时写�
     } else expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toContain('推送进度：第 2 步，共 2 步，2 个提交还没推送')
     await ui.unmount()
   }
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  expect(await band.find({ type: 'Text', text: /冲突 1$/ })).toBeDefined()
+  await band.unmount()
   // 小窗只画当前分支：枝条、现在这一步、收成一行的其他分支；点那一行会打开大面板并展开。
   const ui = await $.ui.mount({
     plugin: 'worktree-view', component: 'BesidePrompt', surface: 'desktop',

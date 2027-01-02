@@ -1,6 +1,6 @@
 import type { Pulls, Tree } from '../types'
 import { TINTS } from './graph'
-import { leavesOf } from './focus'
+import { isTrunk, leavesOf } from './focus'
 import { dot, trace } from './mini'
 import type { Blot, Flow } from './mini'
 import { WAVE_CSS } from './overview'
@@ -32,7 +32,7 @@ export function progressOf(
 ): Progress | null {
   const { branch, upstream, total } = tree
   if (branch === null || tree.isMissing || tree.problem !== null) return null
-  if (base !== null && (branch === base || base.endsWith(`/${branch}`))) return null
+  if (isTrunk(tree, base)) return null
 
   const pull = pullOf(pulls, tree)
   const isAsked = pulls !== null && pulls.at > 0

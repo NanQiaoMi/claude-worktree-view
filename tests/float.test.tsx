@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import { fitRows } from '../hooks/mini'
-import { BAND, engine, openCount, settle, start } from './engine'
+import { BAND, engine, openCount, pane, panes, seat, settle, start, trunk } from './engine'
 
 const beside = (surface: 'desktop' | 'terminal', over = {}) => ({
   plugin: 'worktree-view', component: 'BesidePrompt', surface,
@@ -8,6 +8,7 @@ const beside = (surface: 'desktop' | 'terminal', over = {}) => ({
 })
 
 test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收起', async ($, on) => {
+  panes.isOpen = false
   engine(on, true)
   on('ui.render', { component: 'BesidePrompt' }, ($$: any, e: any) => {
     const { Text } = $$.ui.resolve(e)
@@ -64,10 +65,28 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
   await at('up', 41, 1)
   expect(await has('提交 0')).toBe(true)
 
-  await click(33, 0)
+  // 按下时面板就打开，小窗随之让开。
+  await at('down', 33, 0)
   expect(openCount()).toBe(before + 1)
 
+  // 面板开着时小窗让开；面板在别的标签页后面、或关掉后，小窗自己回来。
+  const isDrawn = async () => await ui.find({ type: 'Client', key: 'float' }) !== undefined
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  expect([await isDrawn(), await band.find({ key: 'band-float' })]).toEqual([false, undefined])
+  const full = await $.ui.mount({ ...pane('dock'), surface: 'desktop' })
+  panes.isShown = false
+  await full.press({ key: 'refresh' })
+  await settle()
+  expect(await isDrawn()).toBe(true)
+  panes.isShown = true
+  await full.press({ key: 'refresh' })
+  await settle()
+  expect(await isDrawn()).toBe(false)
+  await full.press({ key: 'close-pane' })
+  await settle()
+  expect(await isDrawn()).toBe(true)
+  await full.unmount()
+  await ui.resize({ in: 'float', columns: 42, rows: 11 })
   await at('down', 40, 0)
   expect(await ui.find({ type: 'Text', text: 'empty' })).toBeDefined()
   await band.press({ key: 'band-float' })
@@ -93,4 +112,54 @@ test('悬浮小窗：不占侧栏，能切页、滚动、跳转、展开和收�
 
 test('小窗里提交图的行距占满高度', () => {
   expect(fitRows(13)).toEqual({ visible: 8, rowPx: 22 })
+})
+
+test('手动收起过的小窗，关掉面板后不会自己回来', async ($, on) => {
+  panes.isOpen = false
+  engine(on, true)
+  on('ui.render', { component: 'BesidePrompt' }, ($$: any, e: any) => {
+    const { Text } = $$.ui.resolve(e)
+    return <Text>empty</Text>
+  })
+  await $.session.start(start)
+  await settle()
+  const ui = await $.ui.mount(beside('desktop') as any)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+  for (const key of ['band-float', 'open-pane', 'open-pane']) {
+    await band.press({ key })
+    await settle()
+  }
+  expect(panes.isOpen).toBe(false)
+  expect(await ui.find({ type: 'Client', key: 'float' })).toBeUndefined()
+  await band.unmount()
+  await ui.unmount()
+})
+
+test('主分支：小窗、面板和输入框上方都写明和远程差多少', async ($, on) => {
+  panes.isOpen = false
+  seat.at = 'D:/仓库 一/app'
+  for (const [ab, text, color] of [
+    ['+2 -3', '2 个提交待推送 · 3 个提交待拉取', 'warning'], ['+0 -0', '已与 origin/main 同步', 'success'],
+  ] as const) {
+    trunk.ab = ab
+    if (ab === '+2 -3') {
+      engine(on, true)
+      await $.session.start(start)
+    }
+    await settle()
+    const full = await $.ui.mount({ ...pane('dock'), surface: 'mobile' })
+    await full.press({ key: 'refresh' })
+    await settle()
+    expect(await full.find({ type: 'Text', text: `主分支 · ${text}` })).toBeDefined()
+    await full.unmount()
+    const band = await $.ui.mount({ ...BAND, surface: 'desktop' } as any)
+    expect(await band.find({ type: 'Text', text: new RegExp(`main.*${text}`) })).toBeDefined()
+    expect((await band.find({ type: 'Text', text: '●' }) as any).props.color).toBe(color)
+    await band.unmount()
+    const ui = await $.ui.mount(beside('desktop') as any) as any
+    await ui.resize({ in: 'float', columns: 42, rows: 13 })
+    expect(await ui.find({ type: 'Text', text, in: 'float' })).toBeDefined()
+    await ui.unmount()
+  }
+  trunk.ab = ''
 })

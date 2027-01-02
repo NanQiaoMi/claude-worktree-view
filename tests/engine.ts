@@ -47,7 +47,11 @@ const history = (limit: number) => Array.from({ length: Math.min(limit, 150) }, 
 /** gh 的回答；函数可以按需要改写，null 表示没装 */
 export const gh: { answer: ((argv: string[]) => { exitCode: number; stdout: string; stderr: string }) | null } = { answer: null }
 /** 面板是否开着 */
-export const panes = { isOpen: true }
+export const panes = { isOpen: true, isShown: true }
+/** 插件存下的内容，最近一次 engine() 的 */
+export let saved = new Map<string, unknown>()
+/** 主分支和远程差多少 */
+export const trunk = { ab: '' }
 /** 会话在哪个工作树里 */
 export const seat = { at: 'D:/仓库 一/app' }
 /** 推送过的分支 */
@@ -56,10 +60,11 @@ export const remote = { refs: 'refs/remotes/origin/main m1\nrefs/remotes/origin/
 export function engine(on: any, isRepo: boolean, projects: Record<string, unknown> = {}) {
   const seen: string[][] = []
   const store = new Map<string, unknown>()
+  saved = store
   on('command.register', () => ({ value: { command: 'worktree-panel' } }))
   on('ui.open', () => { opened += 1; panes.isOpen = true; return { value: { isPlaced: true } } })
   on('ui.close', (_: unknown, e: any) => { if (e.id === 'worktree-panel') { panes.isOpen = false } return { value: undefined } })
-  on('ui.panes', () => ({ value: panes.isOpen ? [{ id: 'worktree-panel', title: '', isShown: true, isFocused: false, isPlaced: true }] : [] }))
+  on('ui.panes', () => ({ value: panes.isOpen ? [{ id: 'worktree-panel', title: '', isShown: panes.isShown, isFocused: false, isPlaced: true }] : [] }))
   on('ui.message', () => ({}))
   on('clock.sleep', () => ({ value: undefined }))
   on('ui.scroll', (_: unknown, e: any) => {
@@ -118,7 +123,7 @@ export function engine(on: any, isRepo: boolean, projects: Record<string, unknow
     if (line.startsWith('log')) return ok('1799996400 修复 歌词\n')
     if (line.startsWith('diff')) return ok(' 2 files changed, 12 insertions(+), 3 deletions(-)\n')
     if (line.startsWith('rev-list')) return ok('46\t3\n')
-    if (line.startsWith('status')) return ok(argv[3]?.endsWith('app-fix') ? DIRTY.replace('+2 -1', remote.ab) : `# branch.head main${Z}`)
+    if (line.startsWith('status')) return ok(argv[3]?.endsWith('app-fix') ? DIRTY.replace('+2 -1', remote.ab) : `# branch.head main${Z}${trunk.ab === '' ? '' : `# branch.upstream origin/main${Z}# branch.ab ${trunk.ab}${Z}`}`)
     return ok('')
   })
   return seen
