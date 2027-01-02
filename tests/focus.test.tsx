@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { lightOf, othersText, splitTrees, tintsOf, trunkText } from '../hooks/focus'
 import { progressOf } from '../hooks/vine'
+import { arrange, limbCells, limbSvg } from '../hooks/limbs'
 import { marksSvg, overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
 import type { Pull, Pulls, Tree } from '../types'
 import { engine, pane, panes, saved, settle, start } from './engine'
@@ -37,7 +38,7 @@ test('突出当前分支，其他的按值不值得看排序', () => {
   expect(tintsOf(trees, null).get('main')).toBe(0)
 })
 
-test('开启 PR 状态后：卡住的排最前，已合并的排最后，收起时先写要紧的', () => {
+test('开启 PR 状态后：说明其他分支时先写要紧的', () => {
   const pull = (number: number, over: Partial<Pull>): Pull => ({
     number, title: '', url: '', state: 'open', checks: 'pass', review: 'approved', isConflict: false, isSettling: false, head: '', ...over,
   })
@@ -51,14 +52,13 @@ test('开启 PR 状态后：卡住的排最前，已合并的排最后，收起�
   const trees = [
     tree('here', { isCurrent: true }), tree('done', { ...pushed, committedAt: 9 }), tree('ready', { ...pushed, committedAt: 8 }),
     tree('red', { ...pushed, committedAt: 2 }), tree('clash', { ...pushed, committedAt: 1 }),
-    // 合并后又有没提交的改动，不能当作已经了结。
     tree('again', { ...pushed, total: 1 }),
   ]
   const steps = (one: Tree) => progressOf(one, pulls, 'origin/main', ['origin'])
-  const { others } = splitTrees(trees, 'origin/main', () => false, steps)
-  expect(others.map(one => one.path)).toEqual(['red', 'clash', 'again', 'ready', 'done'])
+  const { others } = splitTrees(trees, 'origin/main', () => false)
+  expect(others.map(one => one.path)).toEqual(['again', 'done', 'ready', 'red', 'clash'])
   expect(othersText(others, () => false, steps)).toBe('其他 5 个分支 · 1 个检查失败 · 1 个有冲突 · 1 个可以合并 · 1 个有改动')
-  expect(others.map(one => lightOf(one, steps(one), 'origin/main'))).toEqual(['error', 'error', 'warning', 'success', 'success'])
+  expect(others.map(one => lightOf(one, steps(one), 'origin/main'))).toEqual(['warning', 'success', 'success', 'error', 'error'])
 })
 
 test('圆点和主分支的说明', () => {
@@ -97,6 +97,24 @@ test('看别的仓库时标明「最近在用」；滚动会记下画面动了�
   const { wheel } = saved.get('probe') as any
   expect([wheel.last.offset, wheel.last.drawn, wheel.last.isKept, wheel.last.moves > 0]).toEqual([9, 6, 0, true])
   await moved.unmount()
+})
+
+test('主分支是主干，其他分支错开一级，从分支长出的再错一级', () => {
+  const trees = [
+    tree('main', { isMain: true, ahead: 0 }),
+    tree('old', { behind: 9 }),
+    tree('child', { parent: 'new', ahead: 3 }),
+    tree('new', { behind: 1, ahead: 2 }),
+  ]
+  const limbs = arrange(trees, 'origin/main')
+  expect(limbs.map(one => [one.tree?.path, one.depth])).toEqual([
+    ['main', 0], ['child', 2], ['new', 1], ['old', 1],
+  ])
+  expect(limbs.map(one => limbCells(one, '●').first.map(cell => cell.text).join('').trimEnd()))
+    .toEqual(['●', '│  ╭──●', '├──●', '╰──●'])
+  // 主分支没有工作树时仍有主干；没有主分支时以主目录为主干。
+  expect(arrange(trees.slice(1), 'origin/main')[0]?.tree).toBe(null)
+  expect(arrange(trees, null)[0]?.tree?.path).toBe('main')
 })
 
 test('缩略图记下每条分支的起止，标出工作树', () => {
@@ -154,7 +172,20 @@ test('按住缩略图拖动：提交图跟着移动，没按住时不动', async
   await ui.unmount()
 })
 
-test('开始修改只换标记层，不动缩略图', () => {
+test('进场动画只在刚打开时带上；开始修改只换标记层，不动缩略图', () => {
+  const limb = arrange([tree('main', { isMain: true }), tree('a', { ahead: 2 })], 'main')[1]
+  if (limb === undefined) throw new Error('缺少枝条')
+  const look = { isLive: false, isCurrent: false, health: 'good' } as const
+  const still = limbSvg(limb, look)
+  expect(/class="(tk|br|nd|bu)"/.test(still)).toBe(false)
+  const entering = limbSvg(limb, { ...look, order: 1 })
+  expect(entering).toContain('class="br"')
+  // 每个分组都要闭合，否则整张图画不出来。
+  for (const svg of [still, entering, limbSvg(limb, { ...look, order: 1, isLive: true, isNew: true })]) {
+    expect(svg.match(/<g[ >]/g)?.length).toBe(svg.match(/<\/g>/g)?.length)
+  }
+  expect(limbSvg(limb, { ...look, isNew: true })).toContain('class="bu"')
+
   const map = summarize('D:/a', parseNodes('m 4 a b\nb 3 r\na 2 r\nr 1\n'), ['b'])
   const spot = (isLive: boolean) => [{ hash: 'b', isLive, isCurrent: false }]
   expect(marksSvg(map, 400, spot(true), null, false)).toContain('class="w"')
