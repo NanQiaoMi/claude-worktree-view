@@ -19,6 +19,8 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
     if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^(├|╰)─*●/ })).toBeDefined()
     else {
       const arts = (await ui.findAll({ type: 'Svg' })).map((one: any) => one.props.alt)
+      // 每个分支下面写着最近提交；当前分支在上面的卡片里还有一次。
+      expect((await ui.findAll({ type: 'Text', text: /· 修复 歌词$/ } as any)).length >= 3).toBe(true)
       expect([arts.filter((one: string) => one === '主干').length, arts.filter((one: string) => one === '第 1 级分支').length]).toEqual([1, 2])
     }
     // 当前分支只在上面的卡片里展开，图里不重复放按钮。

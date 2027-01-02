@@ -1,5 +1,5 @@
 import type { ClientModule } from 'claude-code'
-import { GAP, TITLE_ROW } from './space'
+import { GAP, LIMB_ROWS, ROW, TITLE_ROW } from './space'
 
 type Tone = 'success'
 export type ShiftProps = {
@@ -45,16 +45,18 @@ const Shift: ClientModule<ShiftProps, { step: number }> = ({ kind, title, note }
   // 收起时先快后慢。
   const folded = kind === 'in' ? 0 : Math.max(0, (step - OUT.fold) / (OUT.last - OUT.fold))
   return (
-    <Box overflow="hidden" alignItems="center" gap={GAP.item} height={+(TITLE_ROW * (1 - folded) ** 2).toFixed(2)}>
-      {stageOf(0) > 0 && <Box flexShrink={1} minWidth={0}><Text wrap="truncate-end" {...tint(0)}>{title}</Text></Box>}
+    <Box flexDirection="column" overflow="hidden" height={+((kind === 'in' ? TITLE_ROW + ROW : LIMB_ROWS) * (1 - folded) ** 2).toFixed(2)}>
+      <Box height={TITLE_ROW} flexShrink={0} alignItems="center" gap={GAP.item}>
+      {stageOf(0) > 0 && <Box flexShrink={1} minWidth={0}><Text weight="semibold" wrap="truncate-end" {...tint(0)}>{title}</Text></Box>}
       {stageOf(0) > 0 && (
         <Box flexShrink={0}>
           {kind === 'in' ? <Text size="caption" {...tint(0, 'success')}>新建</Text>
             : <Text size="caption" color="error">已移除</Text>}
         </Box>
       )}
+      </Box>
       {stageOf(1) > 0 && (
-        <Box flexShrink={1} minWidth={0}><Text size="caption" wrap="truncate-end" {...tint(1, undefined, true)}>{note}</Text></Box>
+        <Box height={ROW} flexShrink={0} alignItems="center"><Text size="caption" wrap="truncate-end" {...tint(1, undefined, true)}>{note}</Text></Box>
       )}
     </Box>
   )
