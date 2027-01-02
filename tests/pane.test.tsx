@@ -19,12 +19,17 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
     if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^(├|╰)─*●/ })).toBeDefined()
     else {
       const arts = (await ui.findAll({ type: 'Svg' })).map((one: any) => one.props.alt)
-      // 每个分支下面写着最近提交；当前分支在上面的卡片里还有一次。
-      expect((await ui.findAll({ type: 'Text', text: /· 修复 歌词$/ } as any)).length >= 3).toBe(true)
-      expect([arts.filter((one: string) => one === '主干').length, arts.filter((one: string) => one === '第 1 级分支').length]).toEqual([1, 2])
+      // 每个分支只出现一次，下面写着最近提交。
+      expect((await ui.findAll({ type: 'Text', text: /· 修复 歌词$/ } as any)).length).toBe(2)
+      expect([arts.filter((one: string) => one === '主干').length, arts.filter((one: string) => one === '第 1 级分支').length]).toEqual([1, 1])
     }
-    // 当前分支只在上面的卡片里展开，图里不重复放按钮。
+    expect((await ui.findAll({ type: 'Text', text: '当前会话' })).length).toBe(1)
     expect((await ui.findAll({ key: 'toggle:D:/仓库 一/app' } as any)).length).toBe(1)
+    // 目录已丢失的收成一行，点开才列出来。
+    expect(await ui.find({ type: 'Text', text: '1 个工作树的目录已丢失' })).toBeDefined()
+    expect(await ui.find({ key: 'toggle:D:/仓库 一/lost' })).toBeUndefined()
+    await ui.press({ key: 'lost' })
+    expect(await ui.find({ key: 'toggle:D:/仓库 一/lost' })).toBeDefined()
     for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /已锁定/, /干净/, /^主分支$/]) {
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
@@ -37,6 +42,7 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
       expect(await ui.find({ type: 'Text', text, ...at })).toBeDefined()
     }
     await ui.press({ key: 'toggle:D:/仓库 一/app-fix' })
+    await ui.press({ key: 'lost' })
     await ui.unmount()
   }
 

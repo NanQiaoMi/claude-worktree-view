@@ -18,7 +18,7 @@ import { isTrunk, lightOf, othersText, splitTrees, tintsOf, trunkText } from './
 import { CELL, fitRows, HEAD_ROWS, miniGraph } from './mini'
 import type { Blot, Flow } from './mini'
 import type { FloatEvent, FloatProps, FloatRow } from './float'
-import { LIMB_NODE, LIMB_PX, limbCells, limbRow, limbSvg, limbWidth } from './limbs'
+import { LIMB_NODE, LIMB_PX, limbCells, limbRow, limbSvg, limbWidth, without } from './limbs'
 import type { Limb } from './limbs'
 import type { LiveFile, LiveProps } from './live'
 import {
@@ -32,7 +32,7 @@ import { arrowSvg, EVENT, eventSvg, METER, meterSvg } from './trim'
 import type { Reach } from './trim'
 import { drawRow } from './unfold'
 import type { DetailRow } from './unfold'
-import { MINI_PX, progressOf, vineAlt, vineBlots, vineCells, VINE_PX, vineSvg } from './vine'
+import { MINI_PX, progressOf, vineAlt, vineBlots, vineCells, vineSvg } from './vine'
 import type { Progress } from './vine'
 import { CODES, dateOf, REEL_ROWS, reelHeight, reelSvg } from './reel'
 
@@ -90,6 +90,7 @@ const pulls = atom({ plugin: 'worktree-view', key: 'pulls' } as const,
 const watching = atom({ plugin: 'worktree-view', key: 'watching' } as const, false)
 const offsets = atom({ plugin: 'worktree-view', key: 'offsets' } as const,
   { trees: 0, graph: 0 }, { shape: 'offsets-1' })
+const showsLost = atom({ plugin: 'worktree-view', key: 'showsLost' } as const, false)
 const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false)
 const floating = atom({ plugin: 'worktree-view', key: 'floating' } as const, true)
 const paneOpen = atom({ plugin: 'worktree-view', key: 'paneOpen' } as const, false)
@@ -1148,12 +1149,12 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Link, Select } = $.ui.resolve(e)
     const { Client } = $.ui.resolve(e) as ElementTable<'desktop'>
     const [now, openPath, saved, others, picked, isAdding, marks, events, clock,
-      openTab, history, opened, map, at, isPicking, shifts, asked, isWatching] = await Promise.all([
+      openTab, history, opened, map, at, isPicking, shifts, asked, isWatching, isLostShown] = await Promise.all([
       read($, view), read($, expanded), read($, repos), read($, known),
       read($, selected), read($, adding), read($, touches), read($, activity), $.clock.now(),
       read($, tab), read($, graph), read($, openCommit),
       read($, overview), read($, offsets), read($, picking), read($, moves),
-      read($, pulls), read($, watching),
+      read($, pulls), read($, watching), read($, showsLost),
     ])
     const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
     if (painted.offset !== e.props.scroll.offset) Object.assign(painted, { offset: e.props.scroll.offset, moves: painted.moves + 1 })
@@ -1357,7 +1358,7 @@ export const register: Register = on => {
     )
 
     /** 以中线为主分支：左侧是落后，右侧是领先，长度在各工作树间可比。 */
-    const meter = (tree: Tree) => {
+    const meter = (tree: Tree, isBrief: boolean) => {
       if (tree.ahead === null || tree.behind === null) return null
       // 主分支已经写明和远程差多少，不再画一遍。
       if (isTrunk(tree, base) && trunkText(tree) !== '') return null
@@ -1383,7 +1384,8 @@ export const register: Register = on => {
       return (
         <Box alignItems="center" gap={GAP.tight} flexShrink={0}>
           <Text size="caption" tabular dimColor>↓{tree.behind}</Text>
-          {drawing !== null ? (
+          {/* 地方窄时只留数字，改动的文件数才放得下。 */}
+          {isBrief ? null : drawing !== null ? (
             <drawing.Svg source={meterSvg(slide.to, slide.from)}
               width={METER.width} height={METER.height}
               alt={`落后 ${tree.behind} 个提交，领先 ${tree.ahead} 个提交`} />
@@ -1467,7 +1469,7 @@ export const register: Register = on => {
     const noteOf = (tree: Tree) => [ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')
 
     /** 从主干长出、合并时汇回主干的枝条；每一步的说明写在图里，终端画不下才另外写。 */
-    const vineOf = (tree: Tree, progress: Progress, depth: number | null) => {
+    const vineOf = (tree: Tree, progress: Progress, depth: number) => {
       const tint = tints.get(tree.path) ?? 0
       if (drawing === null) {
         return (
@@ -1481,24 +1483,24 @@ export const register: Register = on => {
         )
       }
       // 右边留一点余量，图不会被裁掉。
-      const room = Math.round(Math.max(200, Math.min(600, e.props.bodyColumns * 8.3 - 24 - (depth === null ? 0 : limbWidth(depth) + 8))))
+      const room = Math.round(Math.max(200, Math.min(460, e.props.bodyColumns * 8.3 - 8 - limbWidth(depth))))
       const vine = vineSvg(progress, tint, room, climbOf(tree.path, progress.at, clock))
       return (
         <Box overflow="hidden">
-          <drawing.Svg source={vine.source} alt={vineAlt(progress)} width={vine.width} height={VINE_PX} />
+          <drawing.Svg source={vine.source} alt={vineAlt(progress)} width={vine.width} height={vine.height} />
         </Box>
       )
     }
 
-    /** 联网查询的开关，同时说明查到什么时候、为什么没查成。 */
-    const pullSwitch = () => {
-      const isStale = queried !== null && queried.problem !== null
+    /** 联网查询的开关。查得顺利时只占顶部那一行的右边；没开启或没查成时要说明，单独写一行。 */
+    const pullSwitch = (isBrief: boolean) => {
       const when = queried === null || queried.at === 0 ? '' : ago(queried.at, clock)
+      const isStale = queried !== null && queried.problem !== null
       const text = !isWatching ? 'GitHub PR 状态：未开启。开启后用本机的 gh 联网查询'
         : isStale ? `GitHub PR：${queried.problem}${when === '' ? '' : `（显示的是${when}的结果）`}`
-          : when === '' ? 'GitHub PR：正在查询…' : `GitHub PR：${when}更新`
+          : when === '' ? 'PR 正在查询…' : `PR ${when}更新`
       return (
-        <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
+        <Box alignItems="center" justifyContent="space-between" gap={GAP.item} flexShrink={isBrief ? 0 : undefined}>
           <Box flexShrink={1} minWidth={0}>
             <Text size="caption" dimColor={!isStale} color={isStale ? 'warning' : undefined} wrap="truncate-end">{text}</Text>
           </Box>
@@ -1511,11 +1513,12 @@ export const register: Register = on => {
     }
 
     const isTight = e.props.bodyColumns < 44
+    const isShort = (depth: number) => e.props.bodyColumns - depth * 3 < 46
     const tagsOf = (tree: Tree) => (
       <Box gap={GAP.item} flexShrink={0}>
         {(cameStep(tree.path) ?? 0) > 0 && <Text size="caption" color="success">新建</Text>}
         {tree.isCurrent && <Text size="caption" color="claude">{isTight ? '当前' : '当前会话'}</Text>}
-        {tree === focus && !tree.isCurrent && <Text size="caption" dimColor>最近在用</Text>}
+        {tree.path === focus?.path && !tree.isCurrent && <Text size="caption" dimColor>最近在用</Text>}
         {!isTight && tree.isLocked && <Text size="caption" dimColor>已锁定</Text>}
       </Box>
     )
@@ -1534,16 +1537,16 @@ export const register: Register = on => {
         </Box>
       )
     }
-    /** 说明、改动、PR、枝条和详情；当前分支一直显示，其他分支点开才有 */
-    const body = (tree: Tree, depth: number | null = null) => {
+    /** 说明、改动、PR、进度图和详情；当前分支一直显示，其他分支点开才有 */
+    const body = (tree: Tree, depth: number) => {
       const progress = steps(tree)
       const pull = pullOf(queried, tree)
       return (
         <Box flexDirection="column">
           {textRow(<Text size="caption" dimColor wrap="truncate-end">{noteOf(tree)}</Text>)}
           {textRow(<Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
-            <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - 30)}</Box>
-            {meter(tree)}
+            <Box flexShrink={1} minWidth={0}>{chips(tree, e.props.bodyColumns - depth * 3 - (isShort(depth) ? 12 : 30))}</Box>
+            {meter(tree, isShort(depth))}
           </Box>)}
           {pull !== null && textRow(
             <Text size="caption" wrap="truncate-end">
@@ -1557,27 +1560,6 @@ export const register: Register = on => {
             </Text>,
           )}
           {openPath === tree.path && details(tree)}
-        </Box>
-      )
-    }
-
-    const focusCard = (tree: Tree) => {
-      const live = lives.get(tree.path) ?? null
-      return (
-        <Box flexDirection="column">
-          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
-            <Box alignItems="center" gap={GAP.item} flexShrink={1} minWidth={0}>
-              {live !== null && pulse(table, e.surface, `node:${tree.path}`, 'body')}
-              <Box flexShrink={1} minWidth={0}>
-                <Text weight="semibold" wrap="truncate-end"
-                  color={live !== null ? 'claude' : tree.branch === null ? 'warning' : undefined}>{labelOf(tree)}</Text>
-              </Box>
-              {tagsOf(tree)}
-            </Box>
-            {toggleOf(tree)}
-          </Box>
-          {live !== null && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, isTerminal ? 0 : 3, isTight)}
-          {body(tree)}
         </Box>
       )
     }
@@ -1637,9 +1619,9 @@ export const register: Register = on => {
             {branchArt(limb, null, order)}
             <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
               <Box alignItems="center" gap={GAP.item}>
-                {strut(LIMB_NODE * 2)}
                 <Text weight="semibold" wrap="truncate-end">{base}</Text>
                 <Text size="caption" dimColor>主分支</Text>
+                {strut(LIMB_NODE * 2)}
               </Box>
               {!isTerminal && now.status === 'ready' && textRow(<Text size="caption" dimColor wrap="truncate-end">
                 {[ago(now.snapshot.baseAt, clock), now.snapshot.baseSubject].filter(Boolean).join(' · ')}
@@ -1663,56 +1645,74 @@ export const register: Register = on => {
       const live = lives.get(tree.path) ?? null
       const progress = steps(tree)
       const isBad = isBroken(tree)
-      const isFocus = tree === focus
-      const isExpanded = !isFocus && openPath === tree.path
+      // 改接过的是新的一份，要按路径认。
+      const isFocus = tree.path === focus?.path
+      const isOpen = isFocus || openPath === tree.path
       return (
         <Box key={tree.path} gap={GAP.item} alignItems="stretch" overflow="hidden">
           {branchArt(limb, live, order, step !== null && step < 2 && live === null && !isGrowing ? 'in' : null)}
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-            {step === 0 && !isFocus ? (
+            {step === 0 && !isOpen ? (
               <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={TITLE_ROW + ROW}
                 props={{ kind: 'in', title: labelOf(tree), note: noteOf(tree) }} />
             ) : (
               <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
                 <Box alignItems="center" gap={GAP.item} flexGrow={1} flexShrink={1} minWidth={0}>
-                  {strut(LIMB_NODE * 2)}
                   <Box flexShrink={1} minWidth={0}>
                     <Text wrap="truncate-end" weight={isTerminal && !isFocus ? undefined : 'semibold'}
-                      color={live !== null ? 'claude' : undefined}>{labelOf(tree)}</Text>
+                      color={live !== null || isFocus ? 'claude' : undefined}>{labelOf(tree)}</Text>
                   </Box>
                   {tagsOf(tree)}
+                  {/* 撑高的放在最后：放在前面会多出一段间隔，名字就和下面的字对不齐。 */}
+                  {strut(LIMB_NODE * 2)}
                 </Box>
-                {!isFocus && (
-                  <Box alignItems="center" gap={GAP.item} flexShrink={0}>
-                    {!isExpanded && (
-                      <Text size="caption" tabular color={isBad ? 'error' : progress === null ? undefined : toneText(progress)}
-                        dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress, base)}</Text>
-                    )}
-                    {toggleOf(tree)}
-                  </Box>
-                )}
+                <Box alignItems="center" gap={GAP.item} flexShrink={0}>
+                  {!isOpen && (
+                    <Text size="caption" tabular color={isBad ? 'error' : progress === null ? undefined : toneText(progress)}
+                      dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress, base)}</Text>
+                  )}
+                  {toggleOf(tree)}
+                </Box>
               </Box>
             )}
-            {/* 正在改时第二行换成实时信息，高度不变；展开后详情里有同样的说明。 */}
-            {live !== null && !isFocus ? liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, 0, isTight)
-              : !isTerminal && !isExpanded && step !== 0 && noteOf(tree) !== ''
+            {/* 没展开的，正在改时第二行换成实时信息，高度不变。 */}
+            {live !== null ? liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, isFocus && !isTerminal ? 3 : 0, isTight)
+              : !isTerminal && !isOpen && step !== 0 && noteOf(tree) !== ''
                 && textRow(<Text size="caption" dimColor wrap="truncate-end">{noteOf(tree)}</Text>)}
-            {isExpanded && <Box paddingBottom={isTerminal ? 1 : GAP.item}>{body(tree, limb.depth)}</Box>}
+            {isOpen && <Box paddingBottom={isTerminal ? 1 : GAP.item}>{body(tree, limb.depth)}</Box>}
           </Box>
         </Box>
       )
     }
 
-    /** 竖着的枝干图：所有分支都在上面，看得出谁从谁分出来 */
+    // 目录已经不在的帮不上忙，收成一行；突出的那个和主干始终留着。
+    const lost = trees.filter(one => one.isMissing && one !== focus && !isTrunk(one, base) && !(base === null && one === trees[0]))
+    const isQuiet = isWatching && (queried === null || queried.problem === null)
+    /** 竖着的枝干图：所有分支都在上面，看得出谁从谁分出来；当前分支的进度挂在它自己下面 */
     const treeBlock = () => (
       <Box flexDirection="column">
-        {rest.length > 0 && textRow(
-          <Text size="caption" dimColor tabular wrap="truncate-end">{othersText(rest, isLive, steps)}</Text>,
+        <Box alignItems="center" justifyContent="space-between" gap={GAP.item} paddingBottom={isTerminal ? 0 : GAP.tight}>
+          <Box flexShrink={1} minWidth={0}>
+            <Text size="caption" dimColor tabular wrap="truncate-end">{rest.length > 0 ? othersText(rest, isLive, steps) : '只有这一个分支'}</Text>
+          </Box>
+          {isQuiet && pullSwitch(true)}
+        </Box>
+        {!isQuiet && pullSwitch(false)}
+        {arrangeWithGone(isLostShown ? trees : without(trees, lost), base,
+          gone.filter(one => isLostShown || !one.tree.isMissing), focus?.path ?? null).map(limbRowOf)}
+        {lost.length > 0 && (
+          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
+            <Box flexShrink={1} minWidth={0}>
+              <Text size="caption" dimColor tabular wrap="truncate-end">{lost.length} 个工作树的目录已丢失</Text>
+            </Box>
+            <Box flexShrink={0}>
+              <Button key="lost" plain dimColor label={isLostShown ? '收起' : '展开'}
+                onPress={() => update($, showsLost, was => !was)} />
+            </Box>
+          </Box>
         )}
-        {arrangeWithGone(trees, base, gone).map(limbRowOf)}
       </Box>
     )
-    const rule = !isTerminal && <Box width="100%" height={LINE.thin} backgroundColor="promptBorder" />
 
     const recent = events
       .filter(one => trees.length > 0 && (one.kind === 'removed' || lives.has(one.tree)))
@@ -2103,14 +2103,7 @@ export const register: Register = on => {
         {openTab === 'graph' && reel === null && thumbnail(e.props.bodyColumns)}
         {openTab === 'graph' && graphPage()}
         {openTab === 'trees' && focus !== null && (
-          <Box flexDirection="column" gap={isTerminal ? 1 : GAP.item}>
-            <Box flexDirection="column">
-              {focusCard(focus)}
-              {pullSwitch()}
-            </Box>
-            {rule}
-            {treeBlock()}
-          </Box>
+          treeBlock()
         )}
         {openTab === 'trees' && recent.length > 0 && (
           <Box flexDirection="column" gap={GAP.tight}>

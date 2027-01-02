@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import { lightOf, othersText, splitTrees, tintsOf, trunkText } from '../hooks/focus'
 import { progressOf } from '../hooks/vine'
-import { arrange, limbCells, limbSvg } from '../hooks/limbs'
+import { arrange, limbCells, limbSvg, without } from '../hooks/limbs'
 import { marksSvg, overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
 import type { Pull, Pulls, Tree } from '../types'
 import { engine, pane, panes, saved, settle, start } from './engine'
@@ -112,6 +112,12 @@ test('主分支是主干，其他分支错开一级，从分支长出的再错�
   ])
   expect(limbs.map(one => limbCells(one, '●').first.map(cell => cell.text).join('').trimEnd()))
     .toEqual(['●', '│  ╭──●', '├──●', '╰──●'])
+  // 突出的那个和它长出来的那一枝排到最前。
+  expect(arrange(trees, 'origin/main', 'old').map(one => one.tree?.path)).toEqual(['main', 'old', 'child', 'new'])
+  expect(arrange([...trees, tree('top', {})], 'origin/main', 'child').map(one => one.tree?.path)).toEqual(['main', 'child', 'new', 'top', 'old'])
+  // 收起中间一根时，接在它上面的改接到更下面，不会跟着消失。
+  const left = arrange(without(trees, trees.filter(one => one.path === 'new')), 'origin/main')
+  expect(left.map(one => [one.tree?.path, one.depth])).toEqual([['main', 0], ['child', 1], ['old', 1]])
   // 主分支没有工作树时仍有主干；没有主分支时以主目录为主干。
   expect(arrange(trees.slice(1), 'origin/main')[0]?.tree).toBe(null)
   expect(arrange(trees, null)[0]?.tree?.path).toBe('main')

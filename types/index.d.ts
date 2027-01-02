@@ -183,6 +183,8 @@ declare module 'claude-code' {
       paneOpen: boolean
       /** 大面板正显示在最前面；这时不画小窗，免得同样的内容出现两遍 */
       paneSeen: boolean
+      /** 目录已经丢失的工作树展开了没有 */
+      showsLost: boolean
       /** 提交图是否处于「点选看改动」方式；否则是滚轮滚动 */
       picking: boolean
       /** 小窗里两个页面各自滚到第几行 */

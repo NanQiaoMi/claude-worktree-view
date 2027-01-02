@@ -38,17 +38,17 @@ export function advanceMoves(moves: Moves, now: number): Moves {
 }
 
 /** 把刚移除的工作树放回原来的位置再排，播完之前其他行都不动。 */
-export function arrangeWithGone(trees: readonly Tree[], base: string | null, gone: Moves['gone']): Limb[] {
+export function arrangeWithGone(trees: readonly Tree[], base: string | null, gone: Moves['gone'], focus: string | null = null): Limb[] {
   const left = gone.filter(one => !trees.some(tree => tree.path === one.tree.path))
-  if (left.length === 0) return arrange(trees, base)
+  if (left.length === 0) return arrange(trees, base, focus)
   const all = trees.map(tree => {
     const parent = left.find(one => one.children.includes(tree.path))
     return parent === undefined ? tree : { ...tree, parent: parent.tree.path }
   })
   for (const one of [...left].sort((a, b) => a.index - b.index)) all.splice(one.index, 0, one.tree)
-  const limbs = arrange(all, base)
+  const limbs = arrange(all, base, focus)
   const isTrunkGone = left.some(one => one.tree.path === limbs[0]?.tree?.path)
   // 主干自己没了，或有哪一行因此接不上，就不播动画，直接显示现在的样子。
   return isTrunkGone || limbs.filter(one => one.tree !== null).length !== all.length
-    ? arrange(trees, base) : limbs
+    ? arrange(trees, base, focus) : limbs
 }

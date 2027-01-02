@@ -22,15 +22,23 @@ export type Limb = {
 /**
  * 主干在最上面，其他工作树按分叉点从新到旧往下排；
  * 从别的工作树长出来的，排在它上方并再错开一级，像枝条向上生长。
+ * 给出 focus 时，它所在的那一枝排到最前，打开面板就能看到。
  */
-export function arrange(trees: readonly Tree[], base: string | null): Limb[] {
+export function arrange(trees: readonly Tree[], base: string | null, focus: string | null = null): Limb[] {
   const trunk = trees.find(one => isTrunk(one, base)) ?? (base === null ? trees[0] : undefined) ?? null
   const tints = new Map(trees.filter(one => one !== trunk)
     .map((one, at) => [one.path, 1 + (at % (TINTS.length - 1))]))
+  // 突出的那个，以及它从谁长出来
+  const first = new Set<string>()
+  for (let at = focus; at !== null && !first.has(at);) {
+    first.add(at)
+    at = trees.find(one => one.path === at)?.parent ?? null
+  }
   const childrenOf = (path: string | null) => trees
     .filter(one => one !== trunk && (one.parent === trunk?.path ? null : one.parent) === path)
     .sort((a, b) =>
-      (a.behind ?? 0) - (b.behind ?? 0) || (b.ahead ?? 0) - (a.ahead ?? 0)
+      Number(first.has(b.path)) - Number(first.has(a.path))
+      || (a.behind ?? 0) - (b.behind ?? 0) || (b.ahead ?? 0) - (a.ahead ?? 0)
       || a.path.localeCompare(b.path))
 
   const limbs: Limb[] = [{
@@ -58,9 +66,20 @@ export function arrange(trees: readonly Tree[], base: string | null): Limb[] {
   return limbs
 }
 
+/** 拿掉一些工作树后，把接在它们上面的改接到更下面的一根，图才不会断 */
+export function without(trees: readonly Tree[], hidden: readonly Tree[]): Tree[] {
+  const paths = new Map(hidden.map(one => [one.path, one.parent]))
+  return trees.filter(one => !paths.has(one.path)).map(one => {
+    let { parent } = one
+    // 接在谁上面不会绕圈；多走几步也只是保险。
+    for (let i = 0; parent !== null && paths.has(parent) && i <= hidden.length; i += 1) parent = paths.get(parent) ?? null
+    return parent === one.parent ? one : { ...one, parent }
+  })
+}
+
 const STEP = 24
 const LEFT = 13
-export const LIMB_PX = 600
+export const LIMB_PX = 900
 /** 节点所在高度，与第一行文字对齐 */
 export const LIMB_NODE = 15
 /** 枝条从父枝长出的高度：太矮就弯不出弧度，小珠也会挤在一起；要在这个分支自己的高度里画完 */
