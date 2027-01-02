@@ -63,10 +63,10 @@ const LEFT = 13
 export const LIMB_PX = 600
 /** 节点所在高度，与第一行文字对齐 */
 export const LIMB_NODE = 15
-/** 枝条从父枝长出的高度；每个分支只有一行，要在这一行里画完 */
-const ROOT = 34
-/** 一行至少多高；最后一行多留一点，主干才有地方渐隐 */
-export const limbRow = (isLast: boolean) => isLast ? 56 : 36
+/** 枝条从父枝长出的高度：太矮就弯不出弧度，小珠也会挤在一起；要在这个分支自己的高度里画完 */
+const ROOT = 56
+/** 每个分支至少多高；最后一个多留一点，主干才有地方渐隐 */
+export const limbRow = (isLast: boolean) => isLast ? 76 : 60
 
 export const limbWidth = (depth: number) => LEFT + depth * STEP + 13
 const xOf = (level: number) => LEFT + level * STEP
@@ -116,8 +116,8 @@ export function limbSvg(limb: Limb, look: Look): string {
     if (limb.hasChildren) line(`M${x} 0V${LIMB_NODE}`, color, 2)
     end()
     group('br')
-    const y1 = root - 9
-    const y2 = root - 9
+    const y1 = root - 19
+    const y2 = root - 19
     const curve = `M${from} ${root}C${from} ${y1} ${x} ${y2} ${x} ${LIMB_NODE}`
     // 没有自己的提交时只是停在主干历史上的一个位置，用虚线表示。
     const hasOwn = (tree?.ahead ?? 0) > 0

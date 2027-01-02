@@ -9,6 +9,8 @@ export const GAP = { tight: 'xs', item: 'sm', block: 'lg' } as const
 export const ROW = 1
 /** 分支名、页签这类标题行的高度（格） */
 export const TITLE_ROW = 1.5
+/** 枝干图里一个分支占的高度（格），桌面端 60 像素，和 limbs.ts 里的一致 */
+export const LIMB_ROWS = 3
 /** 细线、选中线和进度条的粗细（格），桌面端约 1、2、4 像素 */
 export const LINE = { thin: 0.05, bold: 0.1, bar: 0.2 } as const
 /** 竖线的粗细按字宽算，桌面端约 2 像素 */

@@ -1627,7 +1627,7 @@ export const register: Register = on => {
       )
     }
 
-    /** 枝干图里的一行：图形、名字、走到哪一步。突出的那个上面已经写全，这里只标位置。 */
+    /** 枝干图里的一个分支：图形、名字、走到哪一步，下面是最近提交；终端地方小，只写第一行。 */
     const limbRowOf = (limb: Limb, order: number) => {
       const { tree } = limb
       if (tree === null) {
@@ -1635,10 +1635,15 @@ export const register: Register = on => {
         return (
           <Box key="trunk" gap={GAP.item} alignItems="stretch" overflow="hidden">
             {branchArt(limb, null, order)}
-            <Box alignItems="center" alignSelf="flex-start" gap={GAP.item} minWidth={0}>
-              {strut(LIMB_NODE * 2)}
-              <Text wrap="truncate-end">{base}</Text>
-              <Text size="caption" dimColor>主分支</Text>
+            <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+              <Box alignItems="center" gap={GAP.item}>
+                {strut(LIMB_NODE * 2)}
+                <Text weight="semibold" wrap="truncate-end">{base}</Text>
+                <Text size="caption" dimColor>主分支</Text>
+              </Box>
+              {!isTerminal && now.status === 'ready' && textRow(<Text size="caption" dimColor wrap="truncate-end">
+                {[ago(now.snapshot.baseAt, clock), now.snapshot.baseSubject].filter(Boolean).join(' · ')}
+              </Text>)}
             </Box>
           </Box>
         )
@@ -1665,14 +1670,14 @@ export const register: Register = on => {
           {branchArt(limb, live, order, step !== null && step < 2 && live === null && !isGrowing ? 'in' : null)}
           <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
             {step === 0 && !isFocus ? (
-              <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={TITLE_ROW}
+              <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={TITLE_ROW + ROW}
                 props={{ kind: 'in', title: labelOf(tree), note: noteOf(tree) }} />
             ) : (
               <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
                 <Box alignItems="center" gap={GAP.item} flexGrow={1} flexShrink={1} minWidth={0}>
                   {strut(LIMB_NODE * 2)}
                   <Box flexShrink={1} minWidth={0}>
-                    <Text wrap="truncate-end" weight={isFocus ? 'semibold' : undefined}
+                    <Text wrap="truncate-end" weight={isTerminal && !isFocus ? undefined : 'semibold'}
                       color={live !== null ? 'claude' : undefined}>{labelOf(tree)}</Text>
                   </Box>
                   {tagsOf(tree)}
@@ -1688,7 +1693,10 @@ export const register: Register = on => {
                 )}
               </Box>
             )}
-            {live !== null && !isFocus && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, 0, isTight)}
+            {/* 正在改时第二行换成实时信息，高度不变；展开后详情里有同样的说明。 */}
+            {live !== null && !isFocus ? liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, 0, isTight)
+              : !isTerminal && !isExpanded && step !== 0 && noteOf(tree) !== ''
+                && textRow(<Text size="caption" dimColor wrap="truncate-end">{noteOf(tree)}</Text>)}
             {isExpanded && <Box paddingBottom={isTerminal ? 1 : GAP.item}>{body(tree, limb.depth)}</Box>}
           </Box>
         </Box>
