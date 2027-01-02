@@ -72,7 +72,7 @@ const TABS = [
   { act: 'graph', label: '提交图', from: 10, to: 16 },
 ] as const
 const TOOLS = [
-  { act: 'expand', label: '展开', from: 10, to: 6 },
+  { act: 'expand', label: '面板', from: 10, to: 6 },
   { act: 'hide', label: '收起', from: 4, to: 0 },
 ] as const
 const TICK_MS = 40

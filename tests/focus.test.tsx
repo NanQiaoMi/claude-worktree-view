@@ -1,8 +1,9 @@
 import { expect, test } from 'claude-code/testing'
-import { othersText, splitTrees, tintsOf } from '../hooks/focus'
+import { lightOf, othersText, splitTrees, tintsOf, trunkText } from '../hooks/focus'
+import { progressOf } from '../hooks/vine'
 import { marksSvg, overviewSvg, parseNodes, rowAt, summarize } from '../hooks/overview'
-import type { Tree } from '../types'
-import { engine, pane, settle, start } from './engine'
+import type { Pull, Pulls, Tree } from '../types'
+import { engine, pane, panes, saved, settle, start } from './engine'
 
 const tree = (path: string, over: Partial<Tree>): Tree => ({
   path, name: path, branch: path, head: path, isMain: false, isCurrent: false,
@@ -34,6 +35,68 @@ test('突出当前分支，其他的按值不值得看排序', () => {
   // 主分支是橙色，其他颜色依次轮换；没有主分支时以主目录为准。
   expect([...tintsOf(trees, 'origin/main').values()]).toEqual([0, 1, 2, 3, 4])
   expect(tintsOf(trees, null).get('main')).toBe(0)
+})
+
+test('开启 PR 状态后：卡住的排最前，已合并的排最后，收起时先写要紧的', () => {
+  const pull = (number: number, over: Partial<Pull>): Pull => ({
+    number, title: '', url: '', state: 'open', checks: 'pass', review: 'approved', isConflict: false, isSettling: false, head: '', ...over,
+  })
+  const byBranch = {
+    done: pull(1, { state: 'merged', head: 'done' }), ready: pull(2, {}), red: pull(3, { checks: 'fail' }),
+    clash: pull(4, { isConflict: true }), again: pull(5, { state: 'merged', head: 'again' }),
+  }
+  const names = Object.keys(byBranch)
+  const pulls: Pulls = { root: '', branches: Object.fromEntries(names.map(one => [`${one}\n${one}`, one])), byBranch, at: 1, problem: null }
+  const pushed = { upstream: 'origin/x', toPush: 0, toPull: 0 }
+  const trees = [
+    tree('here', { isCurrent: true }), tree('done', { ...pushed, committedAt: 9 }), tree('ready', { ...pushed, committedAt: 8 }),
+    tree('red', { ...pushed, committedAt: 2 }), tree('clash', { ...pushed, committedAt: 1 }),
+    // 合并后又有没提交的改动，不能当作已经了结。
+    tree('again', { ...pushed, total: 1 }),
+  ]
+  const steps = (one: Tree) => progressOf(one, pulls, 'origin/main', ['origin'])
+  const { others } = splitTrees(trees, 'origin/main', () => false, steps)
+  expect(others.map(one => one.path)).toEqual(['red', 'clash', 'again', 'ready', 'done'])
+  expect(othersText(others, () => false, steps)).toBe('其他 5 个分支 · 1 个检查失败 · 1 个有冲突 · 1 个可以合并 · 1 个有改动')
+  expect(others.map(one => lightOf(one, steps(one), 'origin/main'))).toEqual(['error', 'error', 'warning', 'success', 'success'])
+})
+
+test('圆点和主分支的说明', () => {
+  const light = (over: Partial<Tree>) => {
+    const one = tree('main', { isCurrent: true, ahead: 0, upstream: 'origin/main', toPush: 0, toPull: 0, ...over })
+    return `${lightOf(one, progressOf(one, null, 'origin/main', ['origin']), 'origin/main')} ${trunkText(one)}`
+  }
+  expect(light({})).toBe('success 已与 origin/main 同步')
+  expect(light({ toPush: 2 })).toBe('warning 2 个提交待推送')
+  expect(light({ toPull: 3 })).toBe('success 3 个提交待拉取')
+  expect(light({ toPush: null, toPull: null })).toBe('success origin/main 已不存在')
+  expect(light({ upstream: null, toPush: null, toPull: null })).toBe('success ')
+  expect(light({ total: 1 }).startsWith('warning')).toBe(true)
+  expect(light({ isMissing: true }).startsWith('error')).toBe(true)
+  // 普通分支：有提交没推送是黄色，推送完是绿色。
+  expect(light({ branch: 'x', upstream: 'origin/x', toPush: 1, ahead: 1 }).startsWith('warning')).toBe(true)
+  expect(light({ branch: 'x', upstream: 'origin/x', ahead: 1 }).startsWith('success')).toBe(true)
+})
+
+test('看别的仓库时标明「最近在用」；滚动会记下画面动了几次', async ($, on) => {
+  panes.isOpen = true
+  engine(on, false)
+  await $.session.start(start)
+  await settle()
+  await $.command.run({ command: 'worktrees', args: 'D:\\other' } as any)
+  await settle()
+  const ui = await $.ui.mount({ ...pane('dock'), surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: '最近在用' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: '当前会话' })).toBeUndefined()
+  await ui.unmount()
+  const moved = await $.ui.mount({ ...pane('dock'), surface: 'desktop', props: { ...pane('dock').props, scroll: { offset: 6, bodyRows: 30 } } })
+  await ($.ui as any).scroll({
+    component: 'Pane', requestId: 'worktree-panel', offset: 9, by: 3, bodyRows: 30, contentRows: 60, origin: { kind: 'person' },
+  })
+  await settle()
+  const { wheel } = saved.get('probe') as any
+  expect([wheel.last.offset, wheel.last.drawn, wheel.last.isKept, wheel.last.moves > 0]).toEqual([9, 6, 0, true])
+  await moved.unmount()
 })
 
 test('缩略图记下每条分支的起止，标出工作树', () => {

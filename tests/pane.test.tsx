@@ -19,7 +19,7 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
       expect(await ui.find({ key: 'toggle:D:/仓库 一/app-fix' })).toBeUndefined()
       await ui.press({ key: 'others' })
     }
-    for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /已锁定/, /干净/, /这是主分支/]) {
+    for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /已锁定/, /干净/, /^主分支$/]) {
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
     await ui.press({ key: 'toggle:D:/仓库 一/app-fix' })
