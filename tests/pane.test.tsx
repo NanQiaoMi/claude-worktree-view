@@ -13,12 +13,16 @@ test('四种界面都能画出每个工作树的状态', async ($, on) => {
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane('dock'), surface })
-    // 其他分支默认收成一行，展开后才列出来。
-    if (surface === 'terminal') {
-      expect(await ui.find({ type: 'Text', text: /其他 2 个分支/ })).toBeDefined()
-      expect(await ui.find({ key: 'toggle:D:/仓库 一/app-fix' })).toBeUndefined()
-      await ui.press({ key: 'others' })
+    // 竖着的枝干图一直在：当前分支、其他分支和主干都不用先展开。
+    expect(await ui.find({ type: 'Text', text: /其他 2 个分支/ })).toBeDefined()
+    expect(await ui.find({ key: 'others' })).toBeUndefined()
+    if (surface === 'terminal') expect(await ui.find({ type: 'Text', text: /^(├|╰)─*●/ })).toBeDefined()
+    else {
+      const arts = (await ui.findAll({ type: 'Svg' })).map((one: any) => one.props.alt)
+      expect([arts.filter((one: string) => one === '主干').length, arts.filter((one: string) => one === '第 1 级分支').length]).toEqual([1, 2])
     }
+    // 当前分支只在上面的卡片里展开，图里不重复放按钮。
+    expect((await ui.findAll({ key: 'toggle:D:/仓库 一/app' } as any)).length).toBe(1)
     for (const text of [/fix\/歌词/, /游离 @ccccccc/, /目录已丢失/, /当前会话/, /冲突 1/, /已锁定/, /干净/, /^主分支$/]) {
       expect(await ui.find({ type: 'Text', text })).toBeDefined()
     }
@@ -59,12 +63,11 @@ test('Claude 编辑文件时，对应的分支和文件实时点亮', async ($, 
     const hasClient = surface === 'terminal' || surface === 'desktop'
     const ui = await $.ui.mount({ ...pane('dock'), surface })
     expect(await ui.find({ type: 'Text', text: /1 个正在修改/ })).toBeDefined()
-    if (surface === 'terminal') await ui.press({ key: 'others' })
     if (hasClient) {
       if (surface === 'terminal') {
-        expect(await ui.find({ key: 'node:D:/仓库 一/app-fix' })).toBeDefined()
+        expect(await ui.find({ key: 'limb:D:/仓库 一/app-fix' })).toBeDefined()
       }
-      expect(await ui.find({ key: 'node:D:/仓库 一/app' })).toBeUndefined()
+      expect(await ui.find({ key: 'limb:D:/仓库 一/app' })).toBeUndefined()
       expect(await ui.find({ key: 'live:D:/仓库 一/app-fix' })).toBeDefined()
     } else {
       expect(await ui.find({ type: 'Text', text: /Claude 正在编辑 已 暂存\.ts/ })).toBeDefined()

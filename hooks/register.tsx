@@ -8,7 +8,7 @@ import {
   addActivity, baseName, collect, compareSnapshots, labelOf, listTrees, normalize, samePath, treeOf,
 } from './git'
 import type { Cache, Times } from './git'
-import { advanceMoves, MOVE_WAITS, NO_MOVES, noteMoves } from './change'
+import { advanceMoves, arrangeWithGone, MOVE_WAITS, NO_MOVES, noteMoves } from './change'
 import {
   belowCells, GRAPH_PX, graphWidth, lanesOf, layout, NODE_Y, PAGE, ROW_PX, readFiles, readLog, readManyFiles,
   readSignature, rowCells, rowSvg, tintOf,
@@ -18,6 +18,8 @@ import { isTrunk, lightOf, othersText, splitTrees, tintsOf, trunkText } from './
 import { CELL, fitRows, HEAD_ROWS, miniGraph } from './mini'
 import type { Blot, Flow } from './mini'
 import type { FloatEvent, FloatProps, FloatRow } from './float'
+import { LIMB_NODE, LIMB_PX, limbCells, limbRow, limbSvg, limbWidth } from './limbs'
+import type { Limb } from './limbs'
 import type { LiveFile, LiveProps } from './live'
 import {
   marksSvg, OVERVIEW_PX, overviewCells, overviewSvg, readOverview, rippleSvg, rowAt,
@@ -74,7 +76,7 @@ const touches = atom({ plugin: 'worktree-view', key: 'touches' } as const,
 const activity = atom({ plugin: 'worktree-view', key: 'activity' } as const,
   [] as Activity[], { shape: 'activity-1' })
 const moves = atom({ plugin: 'worktree-view', key: 'moves' } as const,
-  NO_MOVES, { shape: 'moves-2' })
+  NO_MOVES, { shape: 'moves-3' })
 const tab = atom({ plugin: 'worktree-view', key: 'tab' } as const,
   'trees' as 'trees' | 'graph', { shape: 'tab-1' })
 const graph = atom({ plugin: 'worktree-view', key: 'graph' } as const,
@@ -92,7 +94,6 @@ const picking = atom({ plugin: 'worktree-view', key: 'picking' } as const, false
 const floating = atom({ plugin: 'worktree-view', key: 'floating' } as const, true)
 const paneOpen = atom({ plugin: 'worktree-view', key: 'paneOpen' } as const, false)
 const paneSeen = atom({ plugin: 'worktree-view', key: 'paneSeen' } as const, false)
-const unfolded = atom({ plugin: 'worktree-view', key: 'unfolded' } as const, false)
 
 const FILE_COLOR: Record<string, 'success' | 'error' | 'warning'> = { A: 'success', D: 'error' }
 
@@ -913,7 +914,6 @@ export const register: Register = on => {
       if (act === 'expand') await open($)
       if (act === 'others') {
         await showTab($, 'trees')
-        await update($, unfolded, () => true)
         await open($)
       }
       if (act === 'scroll' && typeof offset === 'number') await scrollTo($, () => offset)
@@ -944,7 +944,7 @@ export const register: Register = on => {
     const isLive = (tree: Tree) => liveOf(tree, marks[tree.path], clock) !== null
     const base = now.status === 'ready' ? now.snapshot.base : null
     const steps = (tree: Tree) => stepOf(tree, now, queried)
-    const { focus, others } = splitTrees(trees, base, isLive, steps)
+    const { focus, others } = splitTrees(trees, base, isLive)
     const area = height - 2 - HEAD_ROWS
     const progress = focus === null ? null : steps(focus)
     // 主分支没有枝条，同一个位置写和远程差多少。
@@ -1148,12 +1148,12 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Link, Select } = $.ui.resolve(e)
     const { Client } = $.ui.resolve(e) as ElementTable<'desktop'>
     const [now, openPath, saved, others, picked, isAdding, marks, events, clock,
-      openTab, history, opened, map, at, isPicking, shifts, asked, isWatching, isUnfolded] = await Promise.all([
+      openTab, history, opened, map, at, isPicking, shifts, asked, isWatching] = await Promise.all([
       read($, view), read($, expanded), read($, repos), read($, known),
       read($, selected), read($, adding), read($, touches), read($, activity), $.clock.now(),
       read($, tab), read($, graph), read($, openCommit),
       read($, overview), read($, offsets), read($, picking), read($, moves),
-      read($, pulls), read($, watching), read($, unfolded),
+      read($, pulls), read($, watching),
     ])
     const queried = now.status === 'ready' && asked?.root === now.snapshot.root ? asked : null
     if (painted.offset !== e.props.scroll.offset) Object.assign(painted, { offset: e.props.scroll.offset, moves: painted.moves + 1 })
@@ -1172,7 +1172,7 @@ export const register: Register = on => {
     const base = now.status === 'ready' ? now.snapshot.base : null
     const isLive = (tree: Tree) => lives.get(tree.path) != null
     const steps = (tree: Tree) => stepOf(tree, now, queried)
-    const { focus, others: rest } = splitTrees(trees, base, isLive, steps)
+    const { focus, others: rest } = splitTrees(trees, base, isLive)
     const tints = tintsOf(trees, base)
 
     const drawing = e.surface === 'terminal' ? null : $.ui.resolve(e) as ElementTable<'desktop'>
@@ -1467,7 +1467,7 @@ export const register: Register = on => {
     const noteOf = (tree: Tree) => [ago(tree.committedAt, clock), tree.subject].filter(Boolean).join(' · ')
 
     /** 从主干长出、合并时汇回主干的枝条；每一步的说明写在图里，终端画不下才另外写。 */
-    const vineOf = (tree: Tree, progress: Progress) => {
+    const vineOf = (tree: Tree, progress: Progress, depth: number | null) => {
       const tint = tints.get(tree.path) ?? 0
       if (drawing === null) {
         return (
@@ -1481,7 +1481,7 @@ export const register: Register = on => {
         )
       }
       // 右边留一点余量，图不会被裁掉。
-      const room = Math.round(Math.max(200, Math.min(600, e.props.bodyColumns * 8.3 - 24)))
+      const room = Math.round(Math.max(200, Math.min(600, e.props.bodyColumns * 8.3 - 24 - (depth === null ? 0 : limbWidth(depth) + 8))))
       const vine = vineSvg(progress, tint, room, climbOf(tree.path, progress.at, clock))
       return (
         <Box overflow="hidden">
@@ -1535,8 +1535,8 @@ export const register: Register = on => {
       )
     }
     /** 说明、改动、PR、枝条和详情；当前分支一直显示，其他分支点开才有 */
-    const body = (tree: Tree) => {
-      const progress = stepOf(tree, now, queried)
+    const body = (tree: Tree, depth: number | null = null) => {
+      const progress = steps(tree)
       const pull = pullOf(queried, tree)
       return (
         <Box flexDirection="column">
@@ -1550,7 +1550,7 @@ export const register: Register = on => {
               <Link href={pull.url} label={`PR ${pull.number}`} />{'  '}<Text dimColor>{pull.title}</Text>
             </Text>,
           )}
-          {progress !== null ? vineOf(tree, progress) : isTrunk(tree, base) && !tree.isMissing && tree.problem === null && textRow(
+          {progress !== null ? vineOf(tree, progress, depth) : isTrunk(tree, base) && !tree.isMissing && tree.problem === null && textRow(
             <Text size="caption" dimColor wrap="truncate-end">
               主分支{trunkText(tree) !== '' && ' · '}
               <Text color={(tree.toPush ?? 0) > 0 ? 'warning' : undefined}>{trunkText(tree)}</Text>
@@ -1582,59 +1582,126 @@ export const register: Register = on => {
       )
     }
 
-    /** 其他分支每个一行：颜色、名字、走到哪一步。 */
-    const otherRow = (tree: Tree) => {
-      if (cameStep(tree.path) === 0) {
-        return <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={TITLE_ROW}
-          props={{ kind: 'in', title: labelOf(tree), note: noteOf(tree) }} />
-      }
-      const live = lives.get(tree.path) ?? null
-      const progress = stepOf(tree, now, queried)
-      const isBad = isBroken(tree)
-      const isExpanded = openPath === tree.path
-      return (
-        <Box key={tree.path} flexDirection="column">
-          <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
-            <Box alignItems="center" gap={GAP.item} flexGrow={1} flexShrink={1} minWidth={0}>
-              <Box flexShrink={0}>
-                {live !== null ? pulse(table, e.surface, `node:${tree.path}`, 'body')
-                  : <Text color={isBad ? 'error' : tintOf(tints.get(tree.path) ?? 0)}>●</Text>}
+    /** 左侧的枝干。图形比行高长，由所在的行裁到正好，因此展开时线也不会断。 */
+    const isGrowing = isEntering('limbs', openTab === 'trees' && now.status === 'ready' ? now.snapshot.root : '', clock)
+    const branchArt = (limb: Limb, live: Live | null, order: number, shift: 'in' | 'out' | null = null) => {
+      const { tree } = limb
+      if (drawing === null) {
+        const { first, rest: below } = limbCells(limb, tree === null || tree.isMain ? '◆' : '●')
+        return (
+          <Box flexDirection="column" position="relative" overflow="hidden" width={limb.depth * 3 + 2} flexShrink={0}>
+            {live === null ? cells(first) : (
+              <Box>
+                {limb.depth > 0 && cells(first.slice(0, limb.depth * 3))}
+                {pulse(table, e.surface, `limb:${tree?.path}`, 'body')}
               </Box>
-              <Box flexShrink={1} minWidth={0}>
-                <Text wrap="truncate-end" color={live !== null ? 'claude' : undefined}>{labelOf(tree)}</Text>
+            )}
+            {!limb.isLast && (
+              <Box position="absolute" top={1} left={0} flexDirection="column">
+                {Array.from({ length: RAIL_ROWS }, () => cells(below))}
               </Box>
-              {tagsOf(tree)}
-            </Box>
-            <Box alignItems="center" gap={GAP.item} flexShrink={0}>
-              {!isExpanded && (
-                <Text size="caption" tabular color={isBad ? 'error' : progress === null ? undefined : toneText(progress)}
-                  dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress, base)}</Text>
-              )}
-              {toggleOf(tree)}
-            </Box>
+            )}
           </Box>
-          {live !== null && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, 0, isTight)}
-          {isExpanded && <Box paddingBottom={isTerminal ? 1 : GAP.item}>{body(tree)}</Box>}
+        )
+      }
+      const width = limbWidth(limb.depth)
+      // 移除的一行要能收起来，高度只由右边的文字决定。
+      const height = shift === 'out' ? 1 : limbRow(limb.isLast)
+      return (
+        <Box flexShrink={0} position="relative" overflow="hidden">
+          <drawing.Svg source={`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`}
+            alt="间隔" width={width} height={height} />
+          <Box position="absolute" top={0} left={0}>
+            <drawing.Svg
+              source={limbSvg(limb, {
+                isLive: live !== null, isCurrent: tree?.isCurrent ?? false,
+                order: isGrowing ? Math.min(order, 8) : null,
+                isNew: tree !== null && events.some(one =>
+                  one.kind === 'commit' && one.tree === tree.path && clock - one.at < NEW_MS),
+                shift, health: tree !== null && isBroken(tree) ? 'bad' : 'good',
+              })}
+              alt={limb.depth === 0 ? '主干' : `第 ${limb.depth} 级分支`} width={width} height={LIMB_PX}
+            />
+          </Box>
         </Box>
       )
     }
 
-    const othersBlock = () => rest.length + gone.length > 0 && (
-      <Box flexDirection="column">
-        <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
-          <Box flexShrink={1} minWidth={0}>
-            <Text size="caption" dimColor tabular wrap="truncate-end">{othersText(rest, isLive, steps)}</Text>
+    /** 枝干图里的一行：图形、名字、走到哪一步。突出的那个上面已经写全，这里只标位置。 */
+    const limbRowOf = (limb: Limb, order: number) => {
+      const { tree } = limb
+      if (tree === null) {
+        // 主分支没有对应的工作树时，也画出主干的起点。
+        return (
+          <Box key="trunk" gap={GAP.item} alignItems="stretch" overflow="hidden">
+            {branchArt(limb, null, order)}
+            <Box alignItems="center" alignSelf="flex-start" gap={GAP.item} minWidth={0}>
+              {strut(LIMB_NODE * 2)}
+              <Text wrap="truncate-end">{base}</Text>
+              <Text size="caption" dimColor>主分支</Text>
+            </Box>
           </Box>
-          <Box flexShrink={0}>
-            <Button key="others" plain dimColor label={isUnfolded ? '收起' : '展开'}
-              onPress={() => update($, unfolded, was => !was)} />
+        )
+      }
+      if (gone.some(one => one.tree.path === tree.path)) {
+        return (
+          <Box key={`gone:${tree.path}`} gap={GAP.item} alignItems="stretch" overflow="hidden">
+            {branchArt(limb, null, order, 'out')}
+            <Box flexGrow={1} flexShrink={1} minWidth={0}>
+              <Client key={`out:${tree.path}`} module="./shift.tsx" width="100%"
+                props={{ kind: 'out', title: labelOf(tree), note: noteOf(tree) }} />
+            </Box>
+          </Box>
+        )
+      }
+      const step = cameStep(tree.path)
+      const live = lives.get(tree.path) ?? null
+      const progress = steps(tree)
+      const isBad = isBroken(tree)
+      const isFocus = tree === focus
+      const isExpanded = !isFocus && openPath === tree.path
+      return (
+        <Box key={tree.path} gap={GAP.item} alignItems="stretch" overflow="hidden">
+          {branchArt(limb, live, order, step !== null && step < 2 && live === null && !isGrowing ? 'in' : null)}
+          <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+            {step === 0 && !isFocus ? (
+              <Client key={`in:${tree.path}`} module="./shift.tsx" width="100%" height={TITLE_ROW}
+                props={{ kind: 'in', title: labelOf(tree), note: noteOf(tree) }} />
+            ) : (
+              <Box alignItems="center" justifyContent="space-between" gap={GAP.item}>
+                <Box alignItems="center" gap={GAP.item} flexGrow={1} flexShrink={1} minWidth={0}>
+                  {strut(LIMB_NODE * 2)}
+                  <Box flexShrink={1} minWidth={0}>
+                    <Text wrap="truncate-end" weight={isFocus ? 'semibold' : undefined}
+                      color={live !== null ? 'claude' : undefined}>{labelOf(tree)}</Text>
+                  </Box>
+                  {tagsOf(tree)}
+                </Box>
+                {!isFocus && (
+                  <Box alignItems="center" gap={GAP.item} flexShrink={0}>
+                    {!isExpanded && (
+                      <Text size="caption" tabular color={isBad ? 'error' : progress === null ? undefined : toneText(progress)}
+                        dimColor={!isBad && (progress === null || toneText(progress) === undefined)}>{stateOf(tree, progress, base)}</Text>
+                    )}
+                    {toggleOf(tree)}
+                  </Box>
+                )}
+              </Box>
+            )}
+            {live !== null && !isFocus && liveLine(table, e.surface, `live:${tree.path}`, live, clock, tree, 0, isTight)}
+            {isExpanded && <Box paddingBottom={isTerminal ? 1 : GAP.item}>{body(tree, limb.depth)}</Box>}
           </Box>
         </Box>
-        {isUnfolded && rest.map(otherRow)}
-        {isUnfolded && gone.map(({ tree }) => (
-          <Client key={`out:${tree.path}`} module="./shift.tsx" width="100%"
-            props={{ kind: 'out', title: labelOf(tree), note: noteOf(tree) }} />
-        ))}
+      )
+    }
+
+    /** 竖着的枝干图：所有分支都在上面，看得出谁从谁分出来 */
+    const treeBlock = () => (
+      <Box flexDirection="column">
+        {rest.length > 0 && textRow(
+          <Text size="caption" dimColor tabular wrap="truncate-end">{othersText(rest, isLive, steps)}</Text>,
+        )}
+        {arrangeWithGone(trees, base, gone).map(limbRowOf)}
       </Box>
     )
     const rule = !isTerminal && <Box width="100%" height={LINE.thin} backgroundColor="promptBorder" />
@@ -2034,7 +2101,7 @@ export const register: Register = on => {
               {pullSwitch()}
             </Box>
             {rule}
-            {othersBlock()}
+            {treeBlock()}
           </Box>
         )}
         {openTab === 'trees' && recent.length > 0 && (

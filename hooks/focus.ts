@@ -50,22 +50,19 @@ export function lightOf(tree: Tree, progress: Progress | null, base: string | nu
 }
 
 /**
- * 面板突出显示哪一个，其余收成一行。
+ * 面板突出显示哪一个，其余的只写几个字。
  * 会话就在其中时是它；看别的仓库时没有「当前」，就选最值得看的，主分支排在最后。
  */
 export function splitTrees(
-  trees: readonly Tree[], base: string | null, isLive: (tree: Tree) => boolean, stepOf: StepOf = () => null,
+  trees: readonly Tree[], base: string | null, isLive: (tree: Tree) => boolean,
 ): { focus: Tree | null; others: Tree[] } {
   const trunk = trunkOf(trees, base)
   const order = [...trees].sort(byNeed(isLive))
   const focus = trees.find(one => one.isCurrent) ?? order.find(one => one !== trunk && !one.isMissing) ?? order[0] ?? null
-  // 卡住的排最前，已经合并又没有新改动的排最后；同一档里保持原来的顺序。
-  const rank = (tree: Tree) => stuckOn(tree, stepOf(tree)) !== null ? 0
-    : stepOf(tree)?.tone === 'done' && tree.total === 0 && !isLive(tree) ? 2 : 1
-  return { focus, others: order.filter(one => one !== focus).sort((a, b) => rank(a) - rank(b)) }
+  return { focus, others: order.filter(one => one !== focus) }
 }
 
-/** 其他分支收起时的那一行字：卡住的和可以合并的写在前面，太长时先省略后面的。 */
+/** 一行字说明其他分支：卡住的和可以合并的写在前面，太长时先省略后面的。 */
 export function othersText(
   others: readonly Tree[], isLive: (tree: Tree) => boolean, stepOf: StepOf = () => null,
 ): string {
