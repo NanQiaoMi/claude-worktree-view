@@ -86,25 +86,63 @@ test('枝条图：只有现在这一步在动，合并后开花，卡住时标�
   expect(failed).toContain('#D9534F')
   expect(failed.includes('class="sap"')).toBe(false)
   const merged = draw({ state: 'merged' })
-  expect(count(merged, '<ellipse')).toBe(5)
+  expect(count(merged, '<ellipse')).toBe(6)
   expect(merged.includes('stroke-dasharray')).toBe(false)
-  // 空心珠个数就是没推送的提交数，最多 4 颗。
-  expect(count(draw({}, { toPush: 2 }), 'r="2.8" stroke=')).toBe(2)
-  expect(count(draw({}, { toPush: 9 }), 'r="2.8" stroke=')).toBe(4)
+  // 四步都写字；PR 开着又有新提交时，云变回还没推送，旧的检查结果不再算数。
+  for (const text of ['已推送', '检查中', '已批准', '合并']) expect(waiting).toContain(`>${text}</text>`)
+  const behind = draw({}, { toPush: 2 })
+  expect(behind).toContain('>差 2 个</text>')
+  expect(behind.includes('检查通过')).toBe(false)
+  // 合并了不等于检查都过了：没过的不打勾。
+  expect(draw({ state: 'merged', checks: 'fail', review: 'required' })).toContain('>检查没过</text>')
   // 长出来的动画只在给出起点时才有。
   expect(draw({ state: 'merged' }, {}, 4)).toContain('@keyframes gr')
   expect(merged.includes('@keyframes gr')).toBe(false)
-  // 窄的时候只写现在这一步。
-  expect(count(draw({ checks: 'wait' }, {}, null, 260), '<text')).toBe(2)
+  // 面板常见的窄度下四步都写得下，再窄就只写现在这一步。
+  expect(count(draw({ checks: 'wait' }, {}, null, 260), '<text')).toBe(4)
+  expect(count(draw({ checks: 'wait' }, {}, null, 210), '<text')).toBe(1)
   for (const source of [waiting, failed, merged]) expect(/NaN|undefined/.test(source)).toBe(false)
+})
+
+test('开 PR 之前：空心珠是还在本机的提交，推送完云打勾', () => {
+  const draw = (here: Partial<Tree>, asked: Pulls | null = null) =>
+    vineSvg(progressOf(tree(here), asked, 'origin/main', ['origin'])!, 2, 300, null).source
+  const count = (text: string, part: string) => text.split(part).length - 1
+  const beads = (here: Partial<Tree>) => [count(draw(here), 'class="old"'), count(draw(here), 'class="new"')]
+  expect(beads({ toPush: 2 })).toEqual([1, 2])
+  expect(beads({ upstream: null, toPush: null, ahead: 24 })).toEqual([0, 10])
+  // 比例再悬殊，两种也都看得到。
+  expect(beads({ ahead: 200, toPush: 1 })).toEqual([9, 1])
+  expect(beads({})).toEqual([3, 0])
+  // 远程分支删掉后数不出差几个，不能说已经推送。
+  expect(beads({ toPush: null })).toEqual([0, 3])
+  expect(draw({ upstream: null, toPush: null, ahead: 24 })).toContain('>24 个提交还在本机</text>')
+  // 没查过 PR 时不知道有没有，只说已经推送；没有新提交时也开不了。
+  expect(draw({})).toContain('>3 个提交已推送</text>')
+  expect(draw({}).includes('可以开 PR')).toBe(false)
+  expect(draw({}, pulls(null))).toContain('可以开 PR 了')
+  expect(draw({ ahead: 0 }, pulls(null)).includes('可以开 PR')).toBe(false)
+  expect(brief({ ahead: 0 }, pulls(null))).toBe('dd 1 go 已推送，没有新提交')
+  for (const here of [{}, { toPush: 1 }, { ahead: 0 }, { ahead: null, toPush: 0 }, { ahead: null, upstream: null, toPush: null }]) {
+    expect(/NaN|undefined/.test(draw(here))).toBe(false)
+  }
 })
 
 test('终端和小窗的画法', () => {
   const look = (over: Partial<Pull>, here: Partial<Tree> = {}) => progressOf(tree(here), pulls(pull(over)), 'origin/main', ['origin'])!
   const text = (over: Partial<Pull>, here: Partial<Tree> = {}) => vineCells(look(over, here)).map(one => one.text).join('')
-  expect(text({ checks: 'wait', review: 'required' })).toBe('◆━●━●━●━◉┄○┄◇')
-  expect(text({ checks: 'fail' })).toBe('◆━●━●━●━✕┄●┄◇')
-  expect(text({ state: 'merged', checks: null, review: null })).toBe('◆━●━●━●━·━·━◆')
+  expect(text({ checks: 'wait', review: 'required' })).toBe('◆━●━◉┄○┄◇')
+  expect(text({ checks: 'fail' })).toBe('◆━●━✕┄●┄◇')
+  expect(text({ state: 'merged', checks: null, review: null })).toBe('◆━●━·━·━◆')
+  // 还没开 PR：珠子是提交，最多 4 颗；终点是 GitHub，推送完换成 PR。
+  const early = (here: Partial<Tree>, asked: Pulls | null = null) =>
+    vineCells(progressOf(tree(here), asked, 'origin/main', ['origin'])!).map(one => one.text).join('')
+  expect(early({ toPush: 1 })).toBe('◆━●━●━○━◉┄◇')
+  expect(early({ upstream: null, toPush: null, ahead: 24 })).toBe('◆━○━○━○━○━◉┄◇')
+  expect(early({ upstream: null, toPush: null, ahead: 0 })).toBe('◆┄◉')
+  expect(early({})).toBe('◆━●━●━●')
+  expect(early({}, pulls(null))).toBe('◆━●━●━●┄◇')
+  expect(early({ ahead: 0 }, pulls(null))).toBe('◆━●')
   for (const over of [{ checks: 'wait' }, { checks: 'fail' }, { state: 'merged' }, { state: 'closed' }] as const) {
     const { art: blots, flow } = vineBlots(look(over), 2, 300)
     expect(flow.path.at(-1)?.[0]).toBe(flow.at[0])
@@ -124,7 +162,7 @@ test('四种界面和小窗都画出推送进度；有新提交没推送时写�
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane('dock'), surface }) as any
     if (surface === 'terminal') {
-      expect(await ui.find({ type: 'Text', text: /◆━●━◉/ })).toBeDefined()
+      expect(await ui.find({ type: 'Text', text: /◆.*○━◉┄◇/ })).toBeDefined()
       expect(await ui.find({ type: 'Text', text: /2 个提交还没推送/ })).toBeDefined()
     } else expect(JSON.stringify(await ui.findAll({ type: 'Svg' }))).toContain('推送进度：第 2 步，共 2 步，2 个提交还没推送')
     await ui.unmount()
@@ -147,6 +185,6 @@ test('四种界面和小窗都画出推送进度；有新提交没推送时写�
   expect(openCount()).toBe(opens + 1)
   await ui.unmount()
   const panel = await $.ui.mount({ ...pane('dock'), surface: 'desktop' }) as any
-  expect(await panel.find({ key: 'toggle:D:/仓库 一/lost' })).toBeDefined()
+  expect(await panel.find({ key: 'toggle:D:/仓库 一/app' })).toBeDefined()
   await panel.unmount()
 })

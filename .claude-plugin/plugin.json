@@ -1,6 +1,6 @@
 {
   "name": "worktree-view",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "在对话旁实时显示 git 工作树的状态（只读）",
   "author": { "name": "NanQiaoMi", "url": "https://github.com/NanQiaoMi" },
   "repository": "https://github.com/NanQiaoMi/claude-worktree-view",
